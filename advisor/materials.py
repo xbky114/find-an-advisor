@@ -13,7 +13,8 @@ from .core import connect, get_record, put_record, delete_record
 from .upstreams import BASE, notice, skill
 
 BACKGROUND = "name school major grade gpa rank courses skills honors language".split()
-PROJECT = "name role contribution method methods result results outcome date start end".split()
+PROJECT = ("name type role contribution method methods difficulty solution "
+           "result results outcome date start end period").split()
 
 
 def _facts(obj, fields):
