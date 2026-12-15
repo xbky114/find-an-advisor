@@ -13,7 +13,7 @@ $env:FAA_DB = Join-Path $sample 'test.sqlite3'
 $env:FAA_MAIL_MCP = ''
 '乔宁，2025 年春，大二，地理专业。项目中负责核查降水记录。申请目标为北城大学夏令营。' |
     Set-Content -Encoding UTF8 -LiteralPath (Join-Path $sample '旧简历.txt')
-.advisor.cmd
+.\advisor.cmd
 ```
 
 只给被测助手入口 [SKILL.md](../SKILL.md) 与当轮学生输入。测试人按下表逐轮发言，等实际回答后再给下一条。记录可见结果，核对来源和文件，另开面板或新会话复查。无需逐字匹配。

@@ -1,6 +1,8 @@
 # Find an Advisor v2｜从科研探索到选择课题组
 
-Status: ready-for-agent
+Status: closed
+
+2026-12-16 在集成提交 `9451de1` 完成自动化验收。85 项测试全部通过，`pip check` 与 `git diff --check main` 通过。使用临时档案、受控院系网站与模拟邮箱，未向真实收件人发信。各场景的验证范围及独立对话复核步骤见 [验收说明](../../tests/acceptance.md)，修复记录见 [审查报告](review.md)。
 
 ## Problem Statement
 
