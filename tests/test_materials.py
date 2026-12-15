@@ -107,3 +107,14 @@ class Materials(unittest.TestCase):
                 "sections": {"项目经历": ["复核轨迹后，精度提高了 95%。"]},
             }})
         self.assertEqual(run("state", {})["materials"], [])
+
+    def test_chinese_pdf_does_not_add_unrequested_english_text(self):
+        from pypdf import PdfReader
+
+        brief = run("materials.create", {"kind": "cv", "language": "zh", "format": "pdf"})
+        record = run("materials.create", {"task_id": brief["task_id"], "result": {
+            "sections": {"教育经历": ["南城大学 自动化"]},
+        }})
+        content = PdfReader(record["path"]).pages[0].extract_text()
+        self.assertIn("南城大学", content)
+        self.assertNotIn("Last updated", content)

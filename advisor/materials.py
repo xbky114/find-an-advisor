@@ -95,8 +95,11 @@ def _cv(root, folder, task, result):
     diagnostic = _check_projects(root, folder, student, sections)
     if task["format"] == "pdf":
         source = folder / "resume.yaml"
-        source.write_text(json.dumps({"cv": {"name": name, "sections": sections}},
-                                     ensure_ascii=False), encoding="utf-8")
+        payload = {
+            "cv": {"name": name, "sections": sections},
+            "locale": {"language": "english" if task["language"] == "en" else "mandarin_chinese"},
+        }
+        source.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         from rendercv.renderer.pdf_png import generate_pdf, get_package_path
         from rendercv.renderer.typst import generate_typst
         from rendercv.schema.models.rendercv_model import RenderCVModel
@@ -105,7 +108,7 @@ def _cv(root, folder, task, result):
         fonts = get_package_path() / "preview" / "fontawesome" / "0.6.0"
         shutil.copytree(BASE / "typst-fontawesome", fonts, dirs_exist_ok=True)
         model = RenderCVModel.model_validate({
-            "cv": {"name": name, "sections": sections},
+            **payload,
             "settings": {"render_command": {
                 "typst_path": folder / "resume.typ", "pdf_path": folder / "resume.pdf",
             }},
