@@ -83,6 +83,15 @@ class StudentWorkflows(unittest.TestCase):
         self.assertIn("error", error)
         self.assertEqual(cli("context")[1]["profile"]["school"], "南大")
 
+    def test_cli_help_is_legible_on_non_utf8_windows_pipes(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "advisor", "--help"], capture_output=True, timeout=5,
+            env={**os.environ, "PYTHONIOENCODING": "ascii"}, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("python -m advisor", result.stdout)
+        self.assertIn("档案", result.stdout)
+
     def test_unclear_reply_remains_verbatim_and_positive_reply_starts_followup(self):
         contact = run("contact.reply", {"name": "周老师", "text": "之后再说"})
         self.assertEqual(contact["status"], "contacted")

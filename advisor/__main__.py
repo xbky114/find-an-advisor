@@ -9,7 +9,10 @@ from .core import run
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
+        prog="python -m advisor",
         description="管理导师工作台。使用 context 查看档案，state 查看全部数据，serve 启动面板。",
         epilog="示例 python -m advisor profile.update student.json。操作列表见 references/core.md。",
     )
@@ -35,7 +38,7 @@ def main():
     except Exception as exc:
         result = {"error": str(exc) or type(exc).__name__}
         status = 1
-    sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
+    print(json.dumps(result, ensure_ascii=False))
     return status
 
 
