@@ -102,6 +102,27 @@ class StudentWorkflows(unittest.TestCase):
         self.assertEqual(current["replies"][0]["text"], "之后再说")
         self.assertEqual(current["interview_at"], "周三")
 
+    def test_reply_by_teacher_continues_the_same_interview(self):
+        teacher = run("discovery.add", {"name": "王师"})
+        linked = {"teacher_id": teacher["id"]}
+        contact = run("contact.update", {**linked, "status": "scheduled", "interview_at": "周一"})
+        run("contact.reply", {**linked, "sentiment": "positive", "text": "周一见"})
+        [current] = run("state", {})["contacts"]
+        self.assertEqual(current["id"], contact["id"])
+        self.assertEqual(current["replies"][0]["text"], "周一见")
+        self.assertEqual((current["status"], current["interview_at"]), ("scheduled", "周一"))
+
+    def test_reply_to_ambiguous_teacher_requires_an_explicit_contact(self):
+        teacher = run("discovery.add", {"name": "王师"})
+        linked = {"teacher_id": teacher["id"]}
+        first = run("contact.update", linked)
+        run("contact.update", linked)
+        reply = {**linked, "sentiment": "positive", "text": "有空聊聊"}
+        with self.assertRaisesRegex(ValueError, "contact_id"):
+            run("contact.reply", reply)
+        run("contact.reply", {**reply, "contact_id": first["id"]})
+        self.assertEqual([c["status"] for c in run("state", {})["contacts"]], ["following", "contacted"])
+
     def test_compare_uses_custom_dimensions_and_preserves_disagreement_and_unknowns(self):
         run("profile.update", {"compare_dimensions": ["出勤", "选题"]})
         run("preference.update", {"dimension": "出勤", "condition": "避免每天坐班"})

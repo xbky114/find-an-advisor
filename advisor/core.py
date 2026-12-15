@@ -109,16 +109,23 @@ def _reply(db, data):
         raise ValueError("回复类型须为 positive、unclear 或 negative")
     if not isinstance(data.get("text"), str) or not data["text"].strip():
         raise ValueError("请保留回复原文 text")
+    contact = None
     if data.get("contact_id"):
         contact = _require(db, "contacts", data["contact_id"])
-    else:
+    elif data.get("teacher_id"):
+        linked = [c for c in list_records(db, "contacts") if c.get("teacher_id") == data["teacher_id"]]
+        if len(linked) > 1:
+            raise ValueError("该导师有多条联系记录，请指定 contact_id")
+        if linked:
+            contact = linked[0]
+    if contact is None:
         contact = _contact(db, {k: data[k] for k in ("teacher_id", "name", "email") if k in data})
     reply = {
         "sentiment": sentiment, "text": data["text"],
         "source": data.get("source") or "学生提供", "date": data.get("date") or date.today().isoformat(),
     }
     changes = {"id": contact["id"], "replies": [*contact.get("replies", []), reply]}
-    if sentiment == "positive":
+    if sentiment == "positive" and contact.get("status", "contacted") == "contacted":
         changes["status"] = "following"
     return _save(db, "contacts", changes)
 

@@ -26,7 +26,7 @@ python -m advisor serve --port 8765
 | `interest.update` | `{"direction":"类脑计算","route":"神经形态芯片","reason":"低功耗","familiarity":"入门","attitude":"想了解"}`。只在明确表达兴趣时写入并向学生回显。 |
 | `experience.update` | `{"direction":"类脑计算","route":"芯片","sources":["论文、链接等"],"plan":"目标、材料、时间、任务","steps":[{"choice":"换输入","feedback":"输出变化"}],"reflection":"本人感受","delegated":"环境配置","omitted":"硬件实测","unknown":"长期调试","status":"paused"}`。支持 interest_id。记录不会自动修改方向态度或跨任务偏好。 |
 | `contact.update` | `{"name":"林老师","email":"lin@example.org","status":"contacted","interview_at":"2026-12-28T10:00+08:00","next_step":"整理汇报","remarks":"线上"}`。也可指定 teacher_id 引用名单中的导师。 |
-| `contact.reply` | `{"contact_id":"已有联系记录的 id","text":"下周聊聊","sentiment":"positive","date":"2026-12-16","source":"邮件"}`。也可用 name 或 teacher_id 直接建档。sentiment 为 positive / unclear / negative，默认 unclear。positive 自动转为 following，含义不明时只保留原文。返回含 replies 数组的联系记录。 |
+| `contact.reply` | `{"contact_id":"已有联系记录的 id","text":"下周聊聊","sentiment":"positive","date":"2026-12-16","source":"邮件"}`。也可传 teacher_id，自动复用唯一关联记录，有多条时请指定 contact_id。尚未联系过的导师可用 name 或 teacher_id 建档。sentiment 为 positive / unclear / negative，默认 unclear。positive 将 contacted 转为 following，保留已安排的面试及后续阶段。含义不明时只保留原文。返回含 replies 数组的联系记录。 |
 | `note.update` | `{"contact_id":"联系记录 id","dimension":"出勤","text":"通常每周三天","source":"在读组员","date":"2026-12-16","kind":"fact","remarks":"考试周另议","conflict":true}`。kind 为 fact / intention / promise / inference。不同来源各新增一条；conflict 标注已经发现的冲突，未知时不填。 |
 
 ## 面试与横向比较
