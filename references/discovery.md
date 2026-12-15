@@ -57,6 +57,7 @@
 
 3. 反复读取 pending=true 的第一批并写回，直到 total 为零。补抓资料变动后重新复核。新增方向先运行 `discovery.rematch`，例如 `{"directions":["古气候重建"],"aliases":{"古气候重建":["树轮"]}}`，可用 school、department 限定。它仅在本地追加方向，复用正文，保留人工判断。逐人复核后仅补查新涉及的院系。
 4. 人工修改用 `discovery.update`，如 `{"id":"教师id","favorite":true,"match":"hit","directions":["古气候重建"],"evidence":["学生确认"]}`。也可单独改 name、email、title、research、homepage、url、note。manual 保留改动，original、automatic 和 reviews 保留来源与判断。`{"id":"教师id","reset":true}` 撤销人工覆盖，收藏保留。
+   人工编辑的方向和依据覆盖编辑时已有的方向范围，后续新增方向的匹配及复核会追加展示。明确改判为未命中的记录保留该判断，直至学生修改或撤销。
 
 ## 交付检查
 

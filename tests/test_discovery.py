@@ -161,6 +161,43 @@ class Discovery(unittest.TestCase):
         self.assertEqual(updated["evidence"], ["学生标记"])
         self.assertEqual(updated["automatic"]["evidence"], first["evidence"])
 
+    def test_reset_clears_manual_note_and_keeps_favorite(self):
+        self.pages.update({"/faculty": '<a class="teacher" href="/a">甲</a>', "/a": "类脑计算"})
+        run("discovery.crawl", self.plan)
+        [teacher] = run("state", {})["teachers"]
+        run("discovery.update", {"id": teacher["id"], "note": "人工备注", "favorite": True})
+        run("discovery.update", {"id": teacher["id"], "reset": True})
+        [reset] = run("state", {})["teachers"]
+        self.assertTrue(reset["favorite"])
+        self.assertFalse(reset["manual"] or reset.get("note"))
+
+    def test_new_matches_and_reviews_supplement_the_student_original_decision(self):
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">甲</a>',
+            "/a": "研究方向：类脑计算、森林生态和树轮重建",
+        })
+        run("discovery.crawl", self.plan)
+        [teacher] = run("state", {})["teachers"]
+        run("discovery.update", {"id": teacher["id"], "match": "hit", "directions": ["学生补充"],
+                                 "evidence": ["学生原判断"]})
+        run("discovery.rematch", {"directions": ["森林生态", "古气候"]})
+        [before] = run("state", {})["teachers"]
+        self.assertEqual(before["directions"], ["学生补充", "森林生态"])
+        run("discovery.review", {"reviews": [{
+            "id": teacher["id"], "direction": "古气候", "match": "hit", "source": self.url + "/a",
+            "quote": "树轮重建", "reason": "重建历史气候",
+        }]})
+        run("discovery.crawl", dict(self.plan, refresh=True))
+        [after] = run("state", {})["teachers"]
+        self.assertEqual(after["directions"], ["学生补充", "森林生态", "古气候"])
+        self.assertEqual(after["evidence"][0], "学生原判断")
+        self.assertIn("森林生态", after["evidence"][1])
+        self.assertIn("重建历史气候", after["evidence"][2])
+        run("discovery.update", {"id": teacher["id"], "match": "miss"})
+        run("discovery.rematch", {"directions": ["树轮"]})
+        [excluded] = run("state", {})["teachers"]
+        self.assertEqual((excluded["match"], excluded["directions"]), ("miss", []))
+
     def test_research_topic_can_be_named_token(self):
         profile = self.url + "/a"
         self.unit["snapshots"] = {

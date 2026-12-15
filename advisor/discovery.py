@@ -29,7 +29,7 @@ SYNONYMS = {
 
 
 def match(teacher, docs, criteria):
-    evidence, directions, pending = [], [], []
+    evidence, directions, pending = {}, [], []
     uncertain = False
     for target in criteria["targets"]:
         review = teacher.get("reviews", {}).get(target)
@@ -37,7 +37,8 @@ def match(teacher, docs, criteria):
             if review["match"] == "hit":
                 directions.append(target)
             uncertain |= review["match"] == "unknown"
-            evidence.append(" · ".join(filter(None, (target, review["reason"], review.get("quote"), review.get("source")))))
+            evidence[target] = " · ".join(filter(None, (
+                target, review["reason"], review.get("quote"), review.get("source"))))
             continue
         pending.append(target)
         terms = [target, *SYNONYMS.get(target, []), *criteria["aliases"].get(target, [])]
@@ -46,16 +47,24 @@ def match(teacher, docs, criteria):
                          if any(term.casefold() in line.casefold() for term in terms)), None)
             if line:
                 directions.append(target)
-                evidence.append(f"{target} · {line} · {url}")
+                evidence[target] = f"{target} · {line} · {url}"
                 break
     sufficient = (teacher["research"] not in ("", "暂无", "无", "待更新") or teacher["papers"])
     result = "hit" if directions else "unknown" if uncertain or (pending and not sufficient) else "miss"
-    automatic = dict(match=result, directions=directions, evidence=evidence)
+    automatic = dict(match=result, directions=directions, evidence=list(evidence.values()))
+    prior_targets = teacher.get("targets", [])
     teacher.update(automatic=automatic, pending=pending, targets=criteria["targets"])
     teacher.update(automatic)
     teacher.update(teacher["manual"])
     if teacher["match"] != "hit":
         teacher["directions"] = []
+        return
+    # A list edited for previously considered topics must not hide later matches.
+    for field, by_target in (("directions", {d: d for d in directions}), ("evidence", evidence)):
+        if field in teacher["manual"]:
+            scope = teacher.setdefault("manual_targets", {}).setdefault(field, prior_targets)
+            additions = [item for target, item in by_target.items() if target not in scope]
+            teacher[field] = list(dict.fromkeys(teacher["manual"][field] + additions))
 
 
 def strings(value, field):
@@ -93,6 +102,8 @@ def update(db, data):
     entered = row.get("source") == "manual"
     if data.get("reset"):
         row["manual"] = {}
+        row.pop("manual_targets", None)
+        row.pop("note", None)
     for key, value in data.items():
         if key in ("id", "reset"):
             continue
@@ -111,6 +122,8 @@ def update(db, data):
             raise ValueError("请填写导师姓名")
         if row.get(key) != value:
             row["manual"][key] = value
+            if not entered and key in ("directions", "evidence"):
+                row.setdefault("manual_targets", {})[key] = row["targets"]
     row.update(row["original"])
     if entered:
         row.update(row["manual"])
@@ -325,7 +338,8 @@ def crawl_unit(db, reader, data, unit):
             db.execute("BEGIN IMMEDIATE")
             previous = get_record(db, "teachers", teacher_id)
             if previous:
-                teacher.update(favorite=previous["favorite"], manual=previous["manual"])
+                teacher.update(favorite=previous["favorite"], manual=previous["manual"],
+                               manual_targets=previous.get("manual_targets", {}), targets=previous["targets"])
                 if docs == original_docs:
                     teacher["reviews"] = previous.get("reviews", {})
             match(teacher, docs, report)
