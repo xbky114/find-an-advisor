@@ -90,8 +90,8 @@ def _check(db, drafts):
         issues = []
         if not re.fullmatch(r"[\w%+'-]+(?:\.[\w%+'-]+)*@[\w-]+(?:\.[\w-]+)+", address):
             issues.append("邮箱缺失或无效，请核实单一地址")
-        elif teacher.get("email") and teacher["email"].strip().casefold() != address.casefold():
-            issues.append("邮箱与导师记录不符，请先核实并修正名单")
+        elif (teacher.get("email") or "").strip().casefold() != address.casefold():
+            issues.append("名单邮箱缺失或与草稿不符，请先在导师名单核实并补正邮箱，再核对草稿")
         if not _greeting_matches(draft["salutation"], teacher["name"]) or not draft["body"].startswith(draft["salutation"]):
             issues.append("称谓与导师或正文不符")
         if not draft["subject"].strip() or re.search(r"[\r\n\x00]", draft["subject"]) or not draft["body"].strip():
@@ -173,20 +173,24 @@ def _batch(db, values):
     # One read per material, shared across this operation. These same bytes are
     # used for export or delivery, even if the original changes after comparison.
     files = {}
-    identities = []
+    teachers = {}
+    materials = {}
     for draft in drafts:
         teacher = _get(db, "teachers", draft["teacher_id"])
-        identities.append((teacher["name"], sorted(_identity(teacher, draft["to"]))))
-        if not draft["issues"]:
-            for key in draft["attachments"]:
-                if key not in files:
-                    path = Path(_get(db, "materials", key)["path"])
-                    files[key] = (path, path.read_bytes())
+        teachers[teacher["id"]] = {k: teacher.get(k, "") for k in
+                                    ("name", "school", "department", "email", "url", "homepage", "homepages")}
+        for key in draft["attachments"]:
+            if key not in materials:
+                item = _get(db, "materials", key)
+                materials[key] = {k: item.get(k) for k in ("kind", "path", "teacher_id")}
+            if not draft["issues"] and key not in files:
+                path = Path(materials[key]["path"])
+                files[key] = (path, path.read_bytes())
     config = os.getenv("FAA_MAIL_MCP", "")
     batch = {"drafts": drafts, "eligible": [d["id"] for d in drafts if not d["issues"]],
-             "configured": bool(config)}
+             "teachers": teachers, "materials": materials, "configured": bool(config)}
     signatures = {key: (str(path), hashlib.sha256(raw).hexdigest()) for key, (path, raw) in files.items()}
-    payload = json.dumps([batch, signatures, identities, config], sort_keys=True)
+    payload = json.dumps([batch, signatures, config], sort_keys=True)
     return batch, files, hashlib.sha256(payload.encode()).hexdigest()
 
 

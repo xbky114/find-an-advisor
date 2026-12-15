@@ -151,6 +151,21 @@ class MailWorkflow(unittest.TestCase):
         self.assertEqual(Path(cv["path"]).read_bytes(), part.get_payload(decode=True))
         self.assertEqual(1, run("mail.export", selection)["exported"])
 
+    def test_school_department_and_roster_address_changes_expire_approval(self):
+        teacher = run("discovery.add", {"name": "王晨", "match": "hit", "email": "wang@example.org"})
+        [draft] = run("mail.prepare", {"scope": "hits"})["drafts"]
+        selection = {"draft_ids": [draft["id"]]}
+        for change in ({"school": "江大"}, {"department": "自动化系"}, {"email": ""}):
+            review = run("mail.review", selection)
+            self.assertEqual(review["eligible"], selection["draft_ids"])
+            run("discovery.update", {"id": teacher["id"], **change})
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "重新审核"):
+                run("mail.send", {"review_id": review["review_id"], "confirm": True})
+        self.assertFalse(run("mail.review", selection)["eligible"])
+        self.assertEqual(run("mail.export", selection)["exported"], 0)
+        run("discovery.update", {"id": teacher["id"], "email": "wang@example.org"})
+        self.assertEqual(run("mail.review", selection)["eligible"], selection["draft_ids"])
+
     def test_review_expires_after_edits_file_replacement_or_changed_sender(self):
         self.teacher(1)
         cv = self.material("cv", "1", {"sections": {"个人介绍": ["方萍"]}})

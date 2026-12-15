@@ -255,6 +255,24 @@ class Dashboard(unittest.TestCase):
         self.save()
         expect(self.page.get_by_role("main")).to_contain_text("实验记录")
 
+    def test_review_uses_current_teacher_and_attachment_even_when_panel_is_stale(self):
+        from pathlib import Path
+
+        run("profile.update", {"name": "小岑"})
+        teacher = run("discovery.add", {"name": "许青", "email": "xu@example.org", "match": "hit"})
+        [draft] = run("mail.prepare", {"scope": "hits"})["drafts"]
+        self.page.goto(self.base)
+        self.link("材料与邮件").click()
+        expect(self.button("编辑许青的草稿")).to_be_visible()
+        run("discovery.update", {"id": teacher["id"], "name": "许华", "school": "江大", "department": "物理系"})
+        brief = run("materials.create", {"kind": "cv"})
+        cv = run("materials.create", {"task_id": brief["task_id"], "result": {"sections": {"教育": ["小岑"]}}})
+        run("mail.update", {"id": draft["id"], "attachments": [cv["id"]]})
+        self.button("统一审核").click()
+        review = self.page.get_by_role("dialog")
+        for text in ("许华", "江大", "物理系", Path(cv["path"]).name):
+            expect(review).to_contain_text(text, timeout=1500)
+
     def test_controlled_mailbox_receives_only_a_confirmed_fresh_review(self):
         import json
         import sys
