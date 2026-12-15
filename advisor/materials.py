@@ -145,6 +145,8 @@ def _ppt(root, folder, task, result):
         if result.get("static"):
             flags.append("--no-animations")
     _run(root, "svg_quality_checker.py", project, *quick, "--canonical-authoring", "--stage", "final", "--json")
+    if "--no-notes" not in flags and (project / "notes" / "total.md").is_file():
+        _run(root, "total_md_split.py", project)
     if not quick:
         _run(root, "finalize_svg.py", project)
     path = folder / "report.pptx"
@@ -224,7 +226,71 @@ def _finish(db, data):
     })
 
 
+def _provided_bytes(source, kind):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    suffix = source.suffix.lower()
+    allowed = (".docx", ".pdf") if kind == "cv" else (".pptx", ".pdf")
+    if suffix not in allowed or any(c in source.name for c in "\r\n:"):
+        raise ValueError("简历仅支持 DOCX 或 PDF，汇报仅支持 PPTX 或 PDF")
+    if source.drive.startswith("\\\\") or source.is_symlink() or not source.is_file():
+        raise ValueError("请选择本地常规文件")
+    raw = source.read_bytes()
+    try:
+        if suffix == ".pdf":
+            from pypdf import PdfReader
+
+            pdf = PdfReader(BytesIO(raw), strict=True)
+            if not raw.startswith(b"%PDF-") or not raw.rstrip().endswith(b"%%EOF"):
+                raise ValueError("PDF 结构错误")
+            if pdf.is_encrypted or not pdf.pages or pdf.attachments:
+                raise ValueError("PDF 已加密、无页面或内含附件")
+            if b"/JavaScript" in raw or b"/Launch" in raw:
+                raise ValueError("PDF 含脚本或启动动作")
+        else:
+            with ZipFile(BytesIO(raw)) as package:
+                if not raw.startswith(b"PK") or any(
+                    "vbaproject" in name.lower() or "activex/" in name.lower()
+                    for name in package.namelist()
+                ):
+                    raise ValueError("不支持宏或活动控件")
+                if b"macroEnabled" in package.read("[Content_Types].xml"):
+                    raise ValueError("不支持带宏的文件")
+            if suffix == ".docx":
+                from docx import Document
+
+                Document(BytesIO(raw))
+            else:
+                from pptx import Presentation
+
+                if not len(Presentation(BytesIO(raw)).slides):
+                    raise ValueError("PPTX 无页面")
+    except Exception as exc:
+        raise ValueError("附件内容不符合所选格式，或含不支持的加密、嵌入附件或活动内容") from exc
+    return raw
+
+
+def _register(db, data):
+    kind = data.get("kind")
+    if kind not in ("cv", "ppt"):
+        raise ValueError("附件类型须为 cv 或 ppt")
+    target = _target(db, kind, data.get("teacher_id"))
+    source = Path(_text(data.get("path"), "path")).expanduser()
+    content = _provided_bytes(source, kind)
+    dest = _workspace() / source.name
+    dest.write_bytes(content)
+    record = {"kind": kind, "provided": True, "path": str(dest),
+              "created": datetime.now(timezone.utc).isoformat()}
+    if target:
+        record["teacher_id"] = target["teacher_id"]
+    return put_record(db, "materials", record)
+
+
 def handle(action, data):
+    if action == "materials.register":
+        with closing(connect()) as db, db:
+            return _register(db, data)
     kind = data.get("kind")
     if action == "materials.consult":
         return {"status": "discussion"}
