@@ -78,5 +78,3 @@ actions.project = key => {
 }
 actions.preference = key => edit(key ? '编辑偏好' : '添加偏好','preference.update',
   state.preferences.find(p => p.id === key) || {},pref)
-
-

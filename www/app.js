@@ -92,9 +92,3 @@ window.onhashchange = () => {
   actions.refresh()
 }
 actions.refresh()
-
-
-
-
-
-

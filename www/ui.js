@@ -151,4 +151,3 @@ document.addEventListener('click', async e => {
   } catch (err) { report(err) }
   finally { control.disabled = false }
 })
-

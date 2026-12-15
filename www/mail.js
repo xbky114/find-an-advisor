@@ -167,4 +167,3 @@ async function deliver(action, payload) {
   notice(action === 'mail.export' ? '已导出 '+result.exported+' 封，未发送' :
     '发送 '+result.sent+' 封 · 失败 '+result.failed+' 封 · 待核实 '+result.uncertain+' 封 · 导出 '+result.exported+' 封')
 }
-

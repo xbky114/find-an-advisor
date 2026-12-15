@@ -59,4 +59,3 @@ actions.addStep = () => {
   steps.insertAdjacentHTML('beforeend', step().value)
   steps.lastElementChild.querySelector('textarea').focus()
 }
-
