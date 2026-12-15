@@ -1,10 +1,16 @@
+import json
 import os
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
 from advisor.core import run
+from advisor.server import make_server
 
 
 class StudentWorkflows(unittest.TestCase):
@@ -63,10 +69,6 @@ class StudentWorkflows(unittest.TestCase):
         self.assertEqual(state["preferences"], [])
 
     def test_cli_reads_utf8_and_reports_input_errors_without_losing_data(self):
-        import json
-        import subprocess
-        import sys
-
         def cli(action, data=None):
             process = subprocess.run(
                 [sys.executable, "-m", "advisor", action], input=data, capture_output=True,
@@ -121,3 +123,55 @@ class StudentWorkflows(unittest.TestCase):
         items = run("interview.prepare", {"contact_id": contact["id"]})["items"]
         self.assertEqual([i["dimension"] for i in items], ["出勤", "选题"])
         self.assertEqual(items[1]["notes"][0]["kind"], "intention")
+
+
+
+class LocalPanel(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, FAA_DB=str(Path(directory) / "data.db")))
+        root = Path(directory) / "www"
+        root.mkdir()
+        (root / "index.html").write_text("面板", encoding="utf-8")
+        (root / "app.js").write_text("app", encoding="utf-8")
+        (root.parent / "private").write_text("private", encoding="utf-8")
+        server = self.enterContext(make_server(0, web_root=root))
+        self.host = f"127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+    def request(self, path, payload=None, **headers):
+        client = HTTPConnection(self.host, timeout=5)
+        self.addCleanup(client.close)
+        if payload is None:
+            client.request("GET", path, headers=headers)
+        else:
+            headers.setdefault("Content-Type", "application/json")
+            headers.setdefault("Origin", "http://" + self.host)
+            client.request("POST", path, json.dumps(payload), headers)
+        response = client.getresponse()
+        return response.status, response.read()
+
+    def test_panel_and_cli_share_the_latest_profile(self):
+        run("profile.update", {"grade": "大一", "school": "工大"})
+        status, body = self.request("/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["profile"]["school"], "工大")
+        status, body = self.request("/api", {"action": "profile.update", "data": {"grade": "大二"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(run("context", {})["profile"]["grade"], "大二")
+
+    def test_cross_origin_and_non_json_forms_cannot_change_student_data(self):
+        update = {"action": "profile.update", "data": {"name": "forged"}}
+        self.assertEqual(self.request("/api", update, Origin="https://example.org")[0], 403)
+        self.assertEqual(self.request("/api/state", Host="example.org")[0], 403)
+        self.assertEqual(self.request("/api", update, **{"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.request("/api", {"action": "materials.create"})[0], 403)
+        self.assertEqual(self.request("/api", {"action": "discovery.crawl"})[0], 403)
+        self.assertEqual(run("context", {})["profile"], {})
+
+    def test_panel_serves_only_its_public_folder(self):
+        self.assertEqual(self.request("/"), (200, "面板".encode()))
+        self.assertEqual(self.request("/app.js?v=1"), (200, b"app"))
+        self.assertEqual(self.request("/%2e%2e/private")[0], 404)
+        self.assertEqual(self.request("/%2e%2e%5cprivate")[0], 404)

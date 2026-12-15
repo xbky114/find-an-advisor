@@ -11,7 +11,7 @@ python -m advisor serve --port 8765
 
 启动后访问 http://127.0.0.1:8765/ ，保持该进程运行即可脱离 Agent 操作；按 Ctrl+C 停止。端口冲突时改用其他端口。CLI 输入为一个 UTF-8 JSON 对象，文件名可换成 `-` 从标准输入读取。写操作不指定文件时也从标准输入读。无参数的读取命令直接执行。成功输出结果对象，错误输出 `{"error":"…"}` 并以非零状态退出。
 
-本地同源页面通过 `GET /api/state` 读取或以 `Content-Type: application/json` 向 `POST /api` 提交 `{"action":"profile.update","data":{"grade":"大三"}}`。结果与 CLI 相同。浏览器只能进行面板允许的动作，采集、生成材料及实际发送由本地 CLI 和经授权的 Agent 处理。
+本地同源页面通过 `GET /api/state` 读取或以 `Content-Type: application/json` 向 `POST /api` 提交 `{"action":"profile.update","data":{"grade":"大三"}}`。结果与 CLI 相同。面板支持本页操作、`discovery.update`、`discovery.rematch`。同源邮件请求交给 `advisor.mail.handle_web(action, data)`，仅授权审核、确认、草稿编辑及受限投递或导出，收件范围、附件和确认版本由邮件模块校验；不接受客户端命令、路径、账户或服务配置。采集和生成材料通过 CLI 处理。静态资源放在 `www/`，脚本要用本地独立文件，禁止内嵌脚本。
 
 ## 先读再写
 
@@ -21,7 +21,7 @@ python -m advisor serve --port 8765
 
 | 操作 | 字段与示例 |
 | --- | --- |
-| `profile.update` | `{"name":"小林","school":"某大学","major":"电子工程","grade":"大三","courses":["信号与系统"],"projects":[{"name":"原型调试","contribution":"分析误差","methods":"对照测试","result":"完成记录"}],"source":"2025 年简历"}`。可补 email、phone、gpa、rank、skills、language、honors、goals、时间安排等；当前目标只据本人陈述填写。保存 `compare_dimensions` 字符串数组可设置默认比较维度。 |
+| `profile.update` | `{"name":"小林","school":"某大学","major":"电子工程","grade":"大三","courses":["信号与系统"],"projects":[{"name":"原型调试","contribution":"分析误差","methods":"对照测试","result":"完成记录"}],"source":"2025 年简历"}`。可补 email、phone、gpa、rank、skills、language、honors、goals、时间安排等；当前目标只据本人陈述填写。学生跳过偏好讨论时可记录 `skip_preferences: true`。保存 `compare_dimensions` 字符串数组可设置默认比较维度。 |
 | `preference.update` | `{"dimension":"出勤","condition":"不能每天坐班","exceptions":"集中实验可以","stage":"学期内","strength":"avoid","origin":"direct","source":"学生原话","confirmed":true}`。strength 为 must / avoid / prefer / undecided。origin 为 direct / scenario / experience / simulation / inference。推断默认未确认，待确认内容不用于准备或比较；确认后另行更新。history 保存修改前的版本和时间。 |
 | `interest.update` | `{"direction":"类脑计算","route":"神经形态芯片","reason":"低功耗","familiarity":"入门","attitude":"想了解"}`。只在明确表达兴趣时写入并向学生回显。 |
 | `experience.update` | `{"direction":"类脑计算","route":"芯片","sources":["论文、链接等"],"plan":"目标、材料、时间、任务","steps":[{"choice":"换输入","feedback":"输出变化"}],"reflection":"本人感受","delegated":"环境配置","omitted":"硬件实测","unknown":"长期调试","status":"paused"}`。支持 interest_id。记录不会自动修改方向态度或跨任务偏好。 |
@@ -31,5 +31,5 @@ python -m advisor serve --port 8765
 
 ## 面试与横向比较
 
-- `interview.prepare` 输入 `{"contact_id":"…"}`，返回 `{contact,items}`。items 仅列与已确认偏好、已有交流或自定义维度相关的待了解事项，供学生增删。项目追问等使用 context 的事实另行准备。
+- `interview.prepare` 输入 `{"contact_id":"…"}`，返回 `{contact,items}`。items 中每项为 `{dimension,reason,preferences,notes}`，仅列与已确认偏好、已有交流相关的待了解事项，供学生增删。可指定 `dimensions` 数组限制清单范围。项目追问等使用 context 的事实另行准备。
 - `compare` 可输入 `{"contact_ids":["…","…"],"dimensions":["出勤","指导频率"]}`。未选联系人时显示全部；未提供维度时先用 profile.compare_dimensions，否则从已确认偏好和已记录的事项中归纳。返回 `{contacts,rows}`。每行 `{dimension,preferences,cells}`。每格 `{contact_id,notes,unknown,conflict,needs_review}`，不同来源的记录并列。无记录时 unknown 为真；已标冲突时 conflict 为真；说法不一时 needs_review 为真，须核对原文，不自动下结论。没有评分或排序。

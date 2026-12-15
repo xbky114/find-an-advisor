@@ -238,4 +238,3 @@ def run(action: str, data: dict) -> dict:
         if action == "interview.prepare":
             return _interview(db, data)
         raise ValueError(f"不支持的操作 {action}")
-
