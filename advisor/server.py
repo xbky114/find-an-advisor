@@ -14,7 +14,7 @@ WWW = Path(__file__).resolve().parent.parent / "www"
 WEB_ACTIONS = {
     "state", "context", "profile.update", "preference.update", "interest.update",
     "experience.update", "contact.update", "contact.reply", "note.update",
-    "compare", "interview.prepare", "discovery.update", "discovery.rematch",
+    "compare", "interview.prepare", "discovery.add", "discovery.update", "discovery.rematch",
 }
 
 

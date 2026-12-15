@@ -2,6 +2,16 @@
 
 学生只需说学校和方向，可一次多选。先查档案和本轮范围，只补问确实缺少的内容。以下步骤都由主 Agent 在同一次请求内执行，可汇报进度。学生无需提供网址、写选择器、逐批确认或催促。学生点名某人要求深入了解时，另查该人的最新工作并给出处。
 
+## 学生已给出导师时
+
+先在 `state.teachers` 里用院系、邮箱或主页核对身份。已有记录就复用其 id，姓名相同不能直接合并。名单里没有且任务需要此人时，运行 `python -m advisor discovery.add teacher.json` 或在面板录入。
+
+```json
+{"name":"何老师","school":"示例大学","department":"物理学院","research":"光学","note":"由学生提供"}
+```
+
+仅 name 必填，另可传 email、title、homepage、url、match 和 directions。返回的 id 可直接作为材料的 teacher_id。手工记录标为 `source=manual`，默认 `match=unknown`，在全部名单能看到。只有学生明确判为命中才设 `match=hit`。录入不会访问网址、触发检索或发信，院系统计、刷新和重匹配均保留其独立性。更正用 `discovery.update`，手工记录也能改 school、department。`reset=true` 恢复最初录入内容。
+
 ## 准备入口
 
 1. 运行 `python -m advisor materials.skill`，标准输入为 `{"kind":"crawl"}`。向学生转述返回的 notice，读取 entry 和 root 下的 references/crawling-policy.md。实际沿用 crawl-mentors-to-xlsx 的公开来源与核验流程。本站另用本地采集器保留全量名单、失败和原始正文。需要兼容表格时，再按 references/import-contract.md 和 assets/candidates.example.json 生成 candidates.json，在该 root 中运行 `python scripts/build_professors_xlsx.py --input <绝对路径> --output <绝对xlsx路径>`，再用 `python scripts/validate_professors_xlsx.py <绝对xlsx路径>` 校验。按上游契约导出的子集不能代替面板全表。

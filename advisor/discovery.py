@@ -62,11 +62,33 @@ def strings(value, field):
     return [s.strip() for s in value]
 
 
+MANUAL_FIELDS = ("name", "school", "department", "title", "research", "email", "homepage", "url", "note")
+
+
+def add(db, data):
+    if set(data).difference(MANUAL_FIELDS, {"match", "directions"}):
+        raise ValueError("手动录入只接受教师资料与判断")
+    if any(not isinstance(data.get(k, ""), str) for k in MANUAL_FIELDS):
+        raise ValueError("教师资料须为文字")
+    original = {k: data.get(k, "").strip() for k in MANUAL_FIELDS}
+    if not original["name"]:
+        raise ValueError("请填写导师姓名")
+    result = data.get("match", "unknown")
+    if result not in ("hit", "miss", "unknown"):
+        raise ValueError("无效匹配结果")
+    original.update(match=result, directions=strings(data.get("directions", []), "directions"), evidence=[])
+    row = dict(original, source="manual", original=original, manual={}, favorite=False, archived=False,
+               visits=[], collected_at=now(), automatic={}, papers=[], targets=[], pending=[], homepages=[])
+    if row["homepage"]:
+        row["homepages"] = [row["homepage"]]
+    return put_record(db, "teachers", row)
+
+
 def update(db, data):
     row = get_record(db, "teachers", data.get("id"))
     if not row:
         raise ValueError("教师不存在")
-    report = get_record(db, "coverage", uid(row["school"], row["department"]))
+    entered = row.get("source") == "manual"
     if data.get("reset"):
         row["manual"] = {}
     for key, value in data.items():
@@ -80,11 +102,19 @@ def update(db, data):
         elif key == "match":
             if value not in ("hit", "miss", "unknown"):
                 raise ValueError("无效匹配结果")
-        elif key not in ("name", "title", "research", "email", "homepage", "url", "note") or not isinstance(value, str):
+        elif (key not in MANUAL_FIELDS or not isinstance(value, str)
+              or (key in ("school", "department") and not entered)):
             raise ValueError(f"字段或类型无效 {key}")
+        elif key == "name" and not value.strip():
+            raise ValueError("请填写导师姓名")
         if row.get(key) != value:
             row["manual"][key] = value
     row.update(row["original"])
+    if entered:
+        row.update(row["manual"])
+        row["homepages"] = [row["homepage"]] if row["homepage"] else []
+        return put_record(db, "teachers", row)
+    report = get_record(db, "coverage", uid(row["school"], row["department"]))
     match(row, get_record(db, "documents", row["id"])["sources"], report)
     put_record(db, "teachers", row)
     recount(db, report)
@@ -99,7 +129,7 @@ def read(db, data):
     start, count = int(data.get("offset", 0)), int(data.get("limit", 5))
     items = rows[start:start+count]
     for item in items:
-        item["sources"] = get_record(db, "documents", item["id"])["sources"]
+        item["sources"] = (get_record(db, "documents", item["id"]) or {}).get("sources", {})
     return {"items": items, "total": len(rows)}
 
 
@@ -143,8 +173,12 @@ def in_scope(row, data):
     return all(k not in data or data[k] == row[k] for k in ("school", "department"))
 
 
+def directory_rows(db, report):
+    return [t for t in list_records(db, "teachers") if t.get("source") != "manual" and in_scope(t, report)]
+
+
 def recount(db, report):
-    rows = [t for t in list_records(db, "teachers") if in_scope(t, report)]
+    rows = directory_rows(db, report)
     report["retained"] = sum(bool(t.get("archived")) for t in rows)
     rows = [t for t in rows if not t.get("archived")]
     for result in ("hit", "miss", "unknown"):
@@ -160,10 +194,9 @@ def rematch(db, data):
     for report in list_records(db, "coverage"):
         if in_scope(report, data):
             report.update(criteria(report, data))
-            for row in list_records(db, "teachers"):
-                if in_scope(row, report):
-                    match(row, get_record(db, "documents", row["id"])["sources"], report)
-                    put_record(db, "teachers", row)
+            for row in directory_rows(db, report):
+                match(row, get_record(db, "documents", row["id"])["sources"], report)
+                put_record(db, "teachers", row)
             updated.append(recount(db, report))
     return summary(updated)
 
@@ -240,8 +273,8 @@ def crawl_unit(db, reader, data, unit):
     with db:
         db.execute("BEGIN IMMEDIATE")
         current = {uid(key, url) for url in profiles}
-        for row in list_records(db, "teachers"):
-            if in_scope(row, report) and row["id"] not in current:
+        for row in directory_rows(db, report):
+            if row["id"] not in current:
                 put_record(db, "teachers", dict(row, archived=True))
                 if not unit.get("confirmed_removed"):
                     gaps.append(f"本次目录未见此前的 {row['name']} · {row['url']}")
@@ -285,7 +318,7 @@ def handle(action, data):
             reader = Reader()
             with reader.session:
                 return summary([crawl_unit(db, reader, data, unit) for unit in data["units"]])
-        local = {"discovery.rematch": rematch, "discovery.update": update,
+        local = {"discovery.rematch": rematch, "discovery.update": update, "discovery.add": add,
                  "discovery.read": read, "discovery.review": review}
         if action in local:
             with db:
