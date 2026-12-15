@@ -1,0 +1,68 @@
+{
+  "cv": {
+    "name": "baoyan-resume-writing",
+    "purpose": "提炼个人贡献并排版简历",
+    "repo": "meanwhile371/baoyan-resume-writing",
+    "revision": "31980bdde4c563efb67a6f3770b0b04272e711b6",
+    "license": "MIT",
+    "stars": 9,
+    "verified": "2026-12-16",
+    "sha256": "141ffe327e0df26243088ba437bf2349416db2f15478a87deab98ef9d0d351d7",
+    "subdir": ""
+  },
+  "letter": {
+    "name": "undergrad-taoci",
+    "purpose": "为指定导师起草套磁信",
+    "repo": "agcenn/undergrad-taoci-skill",
+    "revision": "158e87a40a1acbefac716e718d590cae69462ad2",
+    "license": "MIT",
+    "stars": 1,
+    "verified": "2026-12-16",
+    "sha256": "80c250da8a5280b4cbc183a5ab8062b242cca7b8475923e89977211120080577",
+    "subdir": ""
+  },
+  "ppt": {
+    "name": "PPT Master",
+    "purpose": "制作可编辑科研汇报",
+    "repo": "hugohe3/ppt-master",
+    "revision": "a8b61392b25a3478748f7ea44f9452bf5bd67ee8",
+    "license": "MIT",
+    "stars": 84850,
+    "verified": "2026-12-16",
+    "sha256": "0acc9d2b55e34027f9fb2fbc19f8e9201385a89778545c98b7f45e57e1023fd7",
+    "subdir": "skills/ppt-master/"
+  },
+  "interview": {
+    "name": "Interview Coach",
+    "purpose": "练习自我介绍和研究追问",
+    "repo": "noamseg/interview-coach-skill",
+    "revision": "634a8dd8689e0420c21e5f0c8ae3cfa9e1a7ab7e",
+    "license": "MIT",
+    "stars": 2636,
+    "verified": "2026-12-16",
+    "sha256": "c5b49902e244a937ef7fb9a5175c93821de62f26cda882fecb7f5d0342027540",
+    "subdir": ""
+  },
+  "crawl": {
+    "name": "crawl-mentors-to-xlsx",
+    "purpose": "核验教师资料并导出 XLSX",
+    "repo": "JunieTeam/AutoEmailSender",
+    "revision": "827abe5c68f2987f69b47308b18d503ef46ec70f",
+    "license": "GPL-3.0",
+    "stars": 169,
+    "verified": "2026-12-16",
+    "sha256": "0cccdea764f933d1cb74fc21a5b979d4f2d264bc51d15c9024d1b37837084662",
+    "subdir": ".agents/skills/crawl-mentors-to-xlsx/",
+    "source_sha256": "95375fddf767b47d962b934fc914839f70cab9ed118a1d7fa7e4ca26df0e2482"
+  },
+  "pdf": {
+    "name": "RenderCV",
+    "purpose": "渲染 PDF 简历",
+    "repo": "rendercv/rendercv",
+    "revision": "d7414127c931a3b6095017bcf95e44d0e61798bd",
+    "license": "MIT",
+    "stars": 18139,
+    "verified": "2026-12-16",
+    "package": "rendercv[full]==2.8"
+  }
+}
