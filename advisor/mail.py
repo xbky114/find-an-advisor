@@ -42,23 +42,35 @@ def _identity(teacher, address):
     for email in (address, teacher.get("email")):
         if isinstance(email, str) and email:
             keys.add("mail:" + email.strip().casefold())
-    for page in (teacher.get("homepage"), teacher.get("url")):
+    for page in (teacher.get("homepage"), teacher.get("url"), *teacher.get("homepages", [])):
         if isinstance(page, str) and page.startswith(("https://", "http://")):
             keys.add("page:" + page.split("://")[1].rstrip("/"))
     return keys
 
 
-def _greeting_matches(greeting, name):
+_TITLE = r"(?:老师|副?教授|博士|副?研究员|院士)"
+
+
+def _greeting(name):
     name = name.strip()
+    return name + ("您好！" if re.search(_TITLE + "$", name) else "老师您好！")
+
+
+def _greeting_matches(greeting, name):
+    name = re.sub(_TITLE + "$", "", name.strip()).strip()
     if not name or not greeting.strip() or len(greeting.splitlines()) != 1:
         return False
-    if greeting == f"{name}老师您好！":
+    if greeting == _greeting(name):
         return True
     if re.match(r"[\u3400-\u9fff]", name):
         title = re.escape(name) + "|" + re.escape(name[0])
-        return bool(re.fullmatch(fr"(?:尊敬的)?(?:{title})(?:老师|教授|博士|研究员|院士)[，, ]*(?:您好|你好)?[!！。,:：， ]*", greeting))
-    return any(re.search(fr"(?<!\w){re.escape(token)}(?!\w)", greeting, re.I)
-               for token in (name, name.split()[-1]))
+        return bool(re.fullmatch(fr"(?:尊敬的)?(?:{title}){_TITLE}[，, ]*(?:您好|你好)?[!！。,:：， ]*", greeting))
+    full = re.sub(r"^(?:professor|prof\.?|dr\.?)\s+", "", name, flags=re.I)
+    names = re.escape(full) + "|" + re.escape(full.split()[-1])
+    return bool(re.fullmatch(
+        fr"(?:(?:dear|hello|hi)\s+)?(?:(?:professor|prof\.?|dr\.?)\s+)?(?:{names})[,!: ]*",
+        greeting.strip(), re.I,
+    ))
 
 
 def _check(db, drafts):
@@ -96,7 +108,7 @@ def _check(db, drafts):
         if keys & contacts:
             issues.append("已有联系记录")
         if keys & seen:
-            issues.append("本批次收件人重复")
+            issues.append("本批次收件人可能重复，请核对邮箱与个人网址")
         if not issues:
             seen.update(keys)
         draft["issues"] = issues
@@ -142,7 +154,7 @@ def _prepare(db, data):
         letters[target] = text
     drafts = []
     for teacher in teachers:
-        greeting = f"{teacher['name']}老师您好！"
+        greeting = _greeting(teacher["name"])
         body = (f"{greeting}\n\n想请教您，组里近期是否有适合本科生参与的科研工作？"
                 f"如果方便，也想了解入门需要做哪些准备。感谢您的时间！\n\n{profile.get('name', '')}")
         address = teacher.get("email") or ""
