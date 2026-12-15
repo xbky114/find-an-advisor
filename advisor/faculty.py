@@ -180,11 +180,11 @@ def fields(documents):
     papers = []
     section = False
     for line in text.splitlines():
-        heading = re.match(r"(?:代表性?论文|发表论文|论文(?:列表)?|(?:selected )?publications|papers)\s*[:：]?(.*)", line, re.I)
+        heading = re.match(r"(?:学术成果|代表性?论文|发表论文|论文(?:列表)?|(?:selected )?publications|papers)\s*[:：]?(.*)", line, re.I)
         if heading:
             line = heading[1].strip()
             section = True
-        elif re.match(r"^(?:研究方向|荣誉|获奖|研究项目|联系方式|教育经历|联系邮箱|教学|专利|awards|projects|contact)", line, re.I):
+        elif re.match(r"^(?:上一篇|下一篇|页脚|版权所有|研究方向|荣誉|获奖|研究项目|联系方式|教育经历|联系邮箱|教学|专利|awards|projects|contact)", line, re.I):
             section = False
         if section and len(line) >= 4 and line not in papers:
             papers.append(line)
