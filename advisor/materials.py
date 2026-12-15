@@ -159,8 +159,8 @@ def _target(db, kind, teacher_id):
     if not teacher_id and kind != "letter":
         return {}
     teacher = get_record(db, "teachers", _text(teacher_id, "teacher_id"))
-    if not teacher:
-        raise ValueError("未找到指定导师")
+    if not teacher or teacher.get("archived"):
+        raise ValueError("未找到指定导师或该导师已归档，请核对当前名单")
     fields = "name school department title research evidence homepage url".split()
     return {"teacher_id": teacher_id, "teacher": _facts(teacher, fields)}
 

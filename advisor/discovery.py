@@ -1,4 +1,4 @@
-"""One listing per department and profile URL. Keep visits and research evidence independent."""
+"""One active listing per department and profile URL. Keep past occupants separate."""
 
 from contextlib import closing
 from datetime import datetime, timezone
@@ -207,6 +207,8 @@ def rematch(db, data):
         if in_scope(report, data):
             report.update(criteria(report, data))
             for row in directory_rows(db, report):
+                if row.get("archived"):
+                    continue
                 match(row, get_record(db, "documents", row["id"])["sources"], report)
                 put_record(db, "teachers", row)
             updated.append(recount(db, report))
@@ -259,9 +261,9 @@ def crawl_unit(db, reader, data, unit):
 
     visits = {}
 
-    def visit(kind, url):
+    def visit(kind, url, owner=None):
         wait = unit.get("wait_for" if kind == "directory" else kind + "_wait_for")
-        page_id = uid(key, url, wait)
+        page_id = uid(owner or key, url, wait)
         saved = get_record(db, "web_cache", page_id)
         snapshot = unit.get("snapshots", {}).get(url)
         if snapshot is not None and not snapshot.strip():
@@ -276,28 +278,42 @@ def crawl_unit(db, reader, data, unit):
             soup, base, error = None, url, "缺少网页快照"
         else:
             soup, base, error = reader.read(url, wait)
-            if not soup and saved:
-                with db:
-                    delete_record(db, "web_cache", page_id)
             if soup:
                 with db:
                     saved = put_record(db, "web_cache", dict(id=page_id, html=str(soup), base=base, date=now()))
+        if not soup and saved:
+            with db:
+                delete_record(db, "web_cache", page_id)
         visits[kind, url] = dict(kind=kind, url=url, ok=not error, error=error,
                                  date=saved["date"] if saved and not error else now())
         return soup, base
 
     profiles, pages, gaps = roster(dict(unit, entries=entries), visit)
+    # Use roster fields before manual edits. Keep stable IDs for unchanged and returning
+    # faculty, including records from versions that keyed a listing only by URL.
+    prior_ids = {}
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for row in directory_rows(db, report):
+            original = row.get("original", row)
+            url, name = original["url"], original["name"]
+            prior_ids[url, name] = row["id"]
+            if profiles.get(url) != name:
+                if not row.get("archived"):
+                    put_record(db, "teachers", dict(row, archived=True))
+                if url not in profiles and not unit.get("confirmed_removed"):
+                    gaps.append(f"本次目录未见此前的 {row['name']} · {row['url']}")
     for url, name in profiles.items():
-        teacher_id = uid(key, url)
+        teacher_id = prior_ids.get((url, name)) or uid(key, url, name)
         original_docs = (get_record(db, "documents", teacher_id) or {}).get("sources", {})
-        docs = original_docs.copy()
-        soup, base = visit("profile", url)
+        docs = {}
+        soup, base = visit("profile", url, teacher_id)
         homes = []
         if soup:
             docs[url] = full_text(soup)
             homes = homepages(unit, soup, base)
         for home in homes:
-            page, _ = visit("homepage", home)
+            page, _ = visit("homepage", home, teacher_id)
             if page:
                 docs[home] = full_text(page)
         history = [visits["profile", url]] + [visits["homepage", home] for home in homes]
@@ -316,14 +332,6 @@ def crawl_unit(db, reader, data, unit):
             put_record(db, "documents", {"id": teacher_id, "sources": docs})
             put_record(db, "teachers", teacher)
 
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        current = {uid(key, url) for url in profiles}
-        for row in directory_rows(db, report):
-            if row["id"] not in current:
-                put_record(db, "teachers", dict(row, archived=True))
-                if not unit.get("confirmed_removed"):
-                    gaps.append(f"本次目录未见此前的 {row['name']} · {row['url']}")
     for page, urls in pages.items():
         if urls and not any(visits["profile", url]["ok"] for url in urls):
             gaps.append("该目录下全部介绍页无法访问 " + page)

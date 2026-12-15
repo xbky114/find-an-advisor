@@ -264,6 +264,77 @@ class Discovery(unittest.TestCase):
         self.assertFalse(result["complete"])
         self.assertIn("100", result["status"])
 
+    def test_refresh_drops_detached_homepage_from_current_email_and_evidence(self):
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">Alex</a>',
+            "/a": '<a href="/old">个人主页</a>',
+            "/old": "研究方向：类脑计算 old@example.org",
+        })
+        run("discovery.crawl", self.plan)
+        [original] = run("discovery.read", {})["items"]
+        self.assertEqual(original["email"], "old@example.org")
+        self.pages["/a"] = '<a href="/new">个人主页</a>'
+        self.pages["/new"] = '研究方向：气象学'
+        run("discovery.crawl", dict(self.plan, refresh=True))
+        [current] = run("discovery.read", {})["items"]
+        self.assertEqual(current["id"], original["id"])
+        self.assertEqual((current["email"], current["match"]), ("", "miss"))
+        self.assertNotIn(self.url + "/old", current["sources"])
+        self.assertFalse(current["evidence"])
+
+    def test_reassigned_profile_archives_old_person_and_blocks_their_outreach(self):
+        profile = self.url + "/a"
+        self.unit.update(expected=1, snapshots={
+            self.unit["url"]: '<a class="teacher" href="/a">Alex</a>',
+            profile: '<a href="/alex">个人主页</a>',
+            self.url + "/alex": "研究方向：类脑计算 alex@example.org",
+        })
+        run("discovery.import", self.plan)
+        [alex] = run("discovery.read", {})["items"]
+        run("discovery.update", {"id": alex["id"], "favorite": True, "note": "学生备注"})
+        run("discovery.review", {"reviews": [{
+            "id": alex["id"], "direction": "类脑计算", "match": "hit", "reason": "研究方向",
+            "source": self.url + "/alex", "quote": "类脑计算",
+        }]})
+        task = run("materials.create", {"kind": "cv", "teacher_id": alex["id"]})
+        cv = run("materials.create", {"task_id": task["task_id"], "result": {
+            "name": "乔宁", "sections": {"教育": ["自动化"]},
+        }})
+        [draft] = run("mail.prepare", {"scope": "hits", "attachments": [cv["id"]]})["drafts"]
+        selection = {"draft_ids": [draft["id"]]}
+        approval = run("mail.review", selection)
+        self.assertEqual(approval["eligible"], selection["draft_ids"])
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">Sarah</a>', profile: "研究方向：类脑计算",
+        }
+        run("discovery.import", dict(self.plan, refresh=True))
+        [sarah] = run("discovery.read", {})["items"]
+        self.assertNotEqual(sarah["id"], alex["id"])
+        self.assertEqual((sarah["name"], sarah["email"]), ("Sarah", ""))
+        self.assertFalse(sarah["favorite"] or sarah["manual"] or sarah.get("reviews"))
+        self.assertTrue(run("discovery.read", {"id": alex["id"]})["items"][0]["archived"])
+        self.assertFalse(run("mail.review", selection)["eligible"])
+        with self.assertRaises(ValueError):
+            run("mail.send", {"review_id": approval["review_id"], "confirm": True})
+        with self.assertRaises(ValueError):
+            run("mail.prepare", {"teacher_ids": [alex["id"]]})
+        with self.assertRaises(ValueError):
+            run("materials.create", {"kind": "letter", "teacher_id": alex["id"]})
+        [new] = run("mail.prepare", {"scope": "hits", "attachments": [cv["id"]]})["drafts"]
+        self.assertIn("附件", str(new["issues"]))
+
+    def test_reassigned_url_does_not_reuse_cached_owner_during_partial_import(self):
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">Alex</a>',
+            self.url + "/a": "类脑计算 alex@example.org",
+        }
+        run("discovery.import", self.plan)
+        self.unit["snapshots"] = {self.unit["url"]: '<a class="teacher" href="/a">Sarah</a>'}
+        for _ in range(2):
+            run("discovery.import", self.plan)
+            [current] = run("discovery.read", {})["items"]
+            self.assertEqual((current["name"], current["email"], current["sources"]), ("Sarah", "", {}))
+
     def test_t07_never_accept_stale_cached_page_after_failed_refresh(self):
         self.pages["/faculty"] = '<a class="teacher" href="/s">苏</a>'
         self.pages["/s"] = "研究方向：类脑计算"

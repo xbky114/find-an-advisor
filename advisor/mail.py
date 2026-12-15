@@ -88,6 +88,8 @@ def _check(db, drafts):
         address = draft["to"]
         keys = _identity(teacher, address)
         issues = []
+        if teacher.get("archived"):
+            issues.append("导师已归档，请在当前名单核实身份并重新准备草稿")
         if not re.fullmatch(r"[\w%+'-]+(?:\.[\w%+'-]+)*@[\w-]+(?:\.[\w-]+)+", address):
             issues.append("邮箱缺失或无效，请核实单一地址")
         elif (teacher.get("email") or "").strip().casefold() != address.casefold():
@@ -140,6 +142,8 @@ def _edit(db, data):
 def _prepare(db, data):
     if "teacher_ids" in data and "scope" not in data:
         teachers = [_get(db, "teachers", i) for i in _ids(data["teacher_ids"])]
+        if any(t.get("archived") for t in teachers):
+            raise ValueError("所选导师已归档，请核对当前名单")
     elif data.get("scope") == "hits" and "teacher_ids" not in data:
         teachers = [t for t in list_records(db, "teachers")
                     if t.get("match") == "hit" and not t.get("archived")]
