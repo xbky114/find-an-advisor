@@ -20,7 +20,7 @@ class Discovery(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, FAA_DB=str(Path(directory) / "db"),
-                                     FAA_ALLOW_LOOPBACK="1", FAA_DELAY="0"))
+                                     FAA_ALLOW_LOOPBACK="1", FAA_DELAY="0", FAA_MAIL_MCP=""))
         self.pages, self.seen = {}, []
         site = self
 
