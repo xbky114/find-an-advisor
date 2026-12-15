@@ -120,6 +120,7 @@ actions.editTeacher = id => edit(id ? '编辑导师' : '添加导师',id ? 'disc
   ['homepage','个人主页网址'],['url','院系介绍页'],['note','备注','area']
 ],{prepare:data => {
   if (!id) filter = {...initial,match:'all'}
+  else if (data.match === get(id).match) delete data.match
   return data
 }})
 main.addEventListener('click', e => {

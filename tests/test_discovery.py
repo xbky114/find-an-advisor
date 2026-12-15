@@ -198,6 +198,18 @@ class Discovery(unittest.TestCase):
         [excluded] = run("state", {})["teachers"]
         self.assertEqual((excluded["match"], excluded["directions"]), ("miss", []))
 
+    def test_explicit_miss_remains_effective_even_when_the_initial_filter_agreed(self):
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">甲</a><a class="teacher" href="/b">乙</a>',
+            "/a": "研究方向：森林生态", "/b": "研究方向：森林生态",
+        })
+        run("discovery.crawl", self.plan)
+        first, other = run("state", {})["teachers"]
+        run("discovery.update", {"id": first["id"], "match": "miss"})
+        run("discovery.update", {"id": other["id"], "note": "继续了解"})
+        run("discovery.rematch", {"directions": ["森林生态"]})
+        self.assertEqual([t["match"] for t in run("state", {})["teachers"]], ["miss", "hit"])
+
     def test_research_topic_can_be_named_token(self):
         profile = self.url + "/a"
         self.unit["snapshots"] = {

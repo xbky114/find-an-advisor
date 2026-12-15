@@ -121,7 +121,7 @@ def update(db, data):
             raise ValueError(f"字段或类型无效 {key}")
         elif key == "name" and not value.strip():
             raise ValueError("请填写导师姓名")
-        if row.get(key) != value:
+        if key == "match" or row.get(key) != value:
             row["manual"][key] = value
             if not entered and key in ("directions", "evidence"):
                 row.setdefault("manual_targets", {})[key] = row["targets"]
