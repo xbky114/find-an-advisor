@@ -42,8 +42,13 @@ def _check_credentials(value, *, kind=None, redact=False, labels=()):
     return value
 
 
-def connect() -> sqlite3.Connection:
+def database_path() -> Path:
     path = Path(os.getenv("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3").expanduser()
+    return path.resolve()
+
+
+def connect() -> sqlite3.Connection:
+    path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(path, timeout=15)
     db.row_factory = sqlite3.Row

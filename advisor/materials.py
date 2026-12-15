@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 from contextlib import closing
 
-from .core import connect, get_record, put_record, delete_record
+from .core import connect, database_path, get_record, put_record, delete_record
 from .upstreams import BASE, notice, skill
 
 BACKGROUND = "name school major grade gpa rank courses skills honors language".split()
@@ -187,8 +187,7 @@ def _letter(root, folder, task, result):
 
 
 def _workspace():
-    base = Path(os.environ.get("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3")
-    folder = base.expanduser().resolve().parent / "materials" / uuid4().hex
+    folder = database_path().parent / "materials" / uuid4().hex
     # Exporters add long nested staging paths on Windows.
     if os.name == "nt" and len(str(folder)) > 120 and not str(folder).startswith("\\\\"):
         folder = Path("\\\\?\\" + str(folder))

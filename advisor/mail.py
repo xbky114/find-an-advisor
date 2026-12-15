@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from .core import connect, delete_record, get_record, list_records, put_record
+from .core import connect, database_path, delete_record, get_record, list_records, put_record
 
 
 def _ids(values):
@@ -189,8 +189,7 @@ def _export(db, draft, files):
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         kind, subtype = mime.split("/", 1)
         message.add_attachment(raw, maintype=kind, subtype=subtype, filename=path.name)
-    db_path = Path(os.getenv("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3")
-    folder = db_path.expanduser().resolve().parent / "outbox"
+    folder = database_path().parent / "outbox"
     folder.mkdir(exist_ok=True, mode=0o700)
     output = folder / (uuid4().hex + ".eml")
     with output.open("xb") as stream:
