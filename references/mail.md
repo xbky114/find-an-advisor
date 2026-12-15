@@ -35,15 +35,23 @@
 
 ## 选配本机邮件服务
 
-仅导出不需要 MCP。当前适配 [Wh1isper/mcp-email-server](https://github.com/Wh1isper/mcp-email-server)（BSD-3-Clause）的 [1.20.2 版](https://pypi.org/project/mcp-email-server/1.20.2/)及其 [send_email 工具](https://mcp-email-server.wh1isper.top/tools/#send_email)。它是独立的邮件服务。项目环境中安装 Python 客户端 `python -m pip install mcp==2.3.0`。服务端要求 MCP 1.x，使用 [uvx](https://docs.astral.sh/uv/guides/tools/) 单独运行，避免依赖冲突。
+仅导出不需要 MCP。当前适配 [Wh1isper/mcp-email-server](https://github.com/Wh1isper/mcp-email-server)（BSD-3-Clause）的 [1.20.2 版](https://pypi.org/project/mcp-email-server/1.20.2/)及其 [send_email 工具](https://mcp-email-server.wh1isper.top/tools/#send_email)。它是独立的邮件服务。项目环境中安装 Python 客户端 `python -m pip install mcp==2.3.0 uv==0.13.15`。服务端要求 MCP 1.x，使用 [uvx](https://docs.astral.sh/uv/guides/tools/) 单独运行，避免依赖冲突。
 
 学生在本机执行 `uvx mcp-email-server@1.20.2 ui`。在服务自己的界面里添加账户、设置 SMTP 和允许的收件人。密码、授权码都只在该界面输入。不要向主 Agent 提供凭据，也不要把凭据写入档案、草稿、命令行或下述变量。
 
-从同一个 PowerShell 窗口设置环境变量，替换 `student` 为服务内实际账户名，再启动面板或运行 CLI。已启动的面板需在新环境下重新启动。
+从同一个 PowerShell 窗口设置环境变量，替换 `student` 为服务内实际账户名，再启动面板或运行 CLI。已启动的面板需在新环境下重新启动。下面用本机已验证的 Conda 环境路径，换机后将 `$prefix` 改为实际环境目录。`ui` 命令用于配置账户，完成后可关闭界面。
 
 ```powershell
-$env:FAA_MAIL_MCP = '{"command":"uvx","args":["mcp-email-server@1.20.2","stdio"],"account_name":"student"}'
-python -m advisor serve
+$prefix = 'D:\minicondae\envs\find-an-advisor'
+$python = Join-Path $prefix 'python.exe'
+$uvx = Join-Path $prefix 'Scripts\uvx.exe'
+& $uvx --python $python mcp-email-server@1.20.2 ui
+$env:FAA_MAIL_MCP = @{
+    command = $uvx
+    args = @('--python', $python, 'mcp-email-server@1.20.2', 'stdio')
+    account_name = 'student'
+} | ConvertTo-Json -Compress
+& $python -m advisor serve
 ```
 
 只在本机设置可信命令。网页接口不能指定命令、账户、附件路径或导出路径。发信时客户端启动本地 stdio 服务，检查工具签名和可用账户，以 `account_name`、单元素 `recipients`、`subject`、`body` 和 `attachments` 调用 `send_email`。其他邮件 MCP 如果字段或回执不同，需要另行适配。测试命令 `python -m unittest discover -s tests -p test_mail.py` 使用隔离数据库及本地模拟邮箱，不调用实际账户。

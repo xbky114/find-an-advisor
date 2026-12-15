@@ -52,6 +52,8 @@ def _greeting_matches(greeting, name):
     name = name.strip()
     if not name or not greeting.strip() or len(greeting.splitlines()) != 1:
         return False
+    if greeting == f"{name}老师您好！":
+        return True
     if re.match(r"[\u3400-\u9fff]", name):
         title = re.escape(name) + "|" + re.escape(name[0])
         return bool(re.fullmatch(fr"(?:尊敬的)?(?:{title})(?:老师|教授|博士|研究员|院士)[，, ]*(?:您好|你好)?[!！。,:：， ]*", greeting))
@@ -285,6 +287,8 @@ def _finish(db, batch, files, send=False):
         for draft in outgoing:
             teacher = _get(db, "teachers", draft["teacher_id"])
             draft["delivery_keys"] = sorted(_identity(teacher, draft["to"]))
+            # A fresh attempt invalidates other approvals even after an identical rejection.
+            draft["revision"] = draft.get("revision", 0) + 1
             draft["status"] = "sending"
             put_record(db, "drafts", draft)
         db.commit()
