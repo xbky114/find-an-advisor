@@ -118,3 +118,71 @@ class Materials(unittest.TestCase):
         content = PdfReader(record["path"]).pages[0].extract_text()
         self.assertIn("南城大学", content)
         self.assertNotIn("Last updated", content)
+
+    def test_project_notes_are_split_and_embedded_before_export(self):
+        from pptx import Presentation
+
+        brief = run("materials.create", {"kind": "ppt", "requirements": "两页静态，逐页附讲稿"})
+        project = Path(brief["workspace"]) / "talk"
+        (project / "svg_output").mkdir(parents=True)
+        (project / "notes").mkdir()
+        for i, title in enumerate(["轨迹检查", "时间对齐"], 1):
+            svg = f"""<svg xmlns="http://www.w3.org/2000/svg" lang="zh-CN" data-pptx-page-role="content"
+                           width="1280" height="720" viewBox="0 0 1280 720">
+            <text x="90" y="170" font-family="Microsoft YaHei" font-size="54" fill="#132544">{title}</text>
+            </svg>"""
+            (project / "svg_output" / f"{i:02d}_slide.svg").write_text(svg, encoding="utf-8")
+        (project / "notes" / "total.md").write_text(
+            "# 01_slide\n\n复核原始记录。\n\n---\n\n# 02_slide\n\n对齐共同起点。", encoding="utf-8")
+        saved = run("materials.create", {"task_id": brief["task_id"], "result": {
+            "project": "talk", "quick": True, "static": True, "notes": True,
+        }})
+        deck = Presentation(saved["path"])
+        self.assertEqual([s.notes_slide.notes_text_frame.text.strip() for s in deck.slides],
+                         ["复核原始记录。", "对齐共同起点。"])
+
+
+    def test_explicit_register_copies_a_supplied_cv_for_the_selected_teacher(self):
+        from docx import Document
+
+        source = self.folder / "已核对的简历.docx"
+        doc = Document()
+        doc.add_paragraph("这是核对过的版本。")
+        doc.save(source)
+        run("profile.update", {"source": str(source)})
+        self.assertEqual(run("state", {})["materials"], [])
+        teacher = run("discovery.add", {"name": "何老师", "school": "南城大学", "department": "自动化"})
+        saved = run("materials.register", {"kind": "cv", "teacher_id": teacher["id"], "path": str(source)})
+        source.write_bytes(b"local changes")
+        self.assertTrue(saved["provided"])
+        self.assertEqual(saved["teacher_id"], teacher["id"])
+        self.assertEqual(Document(saved["path"]).paragraphs[0].text, "这是核对过的版本。")
+        self.assertEqual(run("state", {})["materials"], [saved])
+        self.assertEqual(run("state", {})["drafts"], [])
+
+
+    def test_register_validates_document_contents_and_kind_before_exposing_a_copy(self):
+        from pypdf import PdfWriter
+        from pptx import Presentation
+
+        fake = self.folder / "cover.pdf"
+        fake.write_bytes(b"%PDF-1.5\nprivate notes\n%%EOF")
+        bad_doc = self.folder / "cover.docx"
+        bad_doc.write_bytes(b"private notes")
+        deck = Presentation()
+        deck.slides.add_slide(deck.slide_layouts[0])
+        ppt = self.folder / "talk.pptx"
+        deck.save(ppt)
+        for kind, path in [("cv", fake), ("cv", bad_doc), ("cv", ppt), ("ppt", bad_doc),
+                           ("letter", ppt), ("cv", self.folder / "test.db")]:
+            with self.subTest(path=path.name, kind=kind), self.assertRaises(ValueError):
+                run("materials.register", {"kind": kind, "path": str(path)})
+        self.assertEqual(run("state", {})["materials"], [])
+        pdf = self.folder / "talk.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(width=595, height=842)
+        writer.write(pdf)
+        for kind, path in [("cv", pdf), ("ppt", pdf), ("ppt", ppt)]:
+            record = run("materials.register", {"kind": kind, "path": str(path)})
+            self.assertEqual(Path(record["path"]).read_bytes(), path.read_bytes())
+            self.assertNotIn("teacher_id", record)
