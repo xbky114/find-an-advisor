@@ -27,7 +27,8 @@ def main():
             return 0
         if args.file and args.file != "-":
             data = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
-        elif args.file == "-" or args.action not in {"state", "context", "compare"}:
+        elif (args.file == "-" or args.action not in {"state", "context", "compare"}
+              or (args.action == "compare" and sys.stdin and not sys.stdin.isatty())):
             data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
         else:
             data = {}

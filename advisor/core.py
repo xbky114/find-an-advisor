@@ -15,6 +15,32 @@ COLLECTIONS = (
     "materials", "drafts", "contacts", "notes",
 )
 
+CREDENTIAL_FIELDS = {
+    "password", "passwd", "pwd", "passphrase", "apppassword", "smtppassword", "imappassword",
+    "token", "accesstoken", "refreshtoken", "authtoken", "apitoken", "bearertoken", "idtoken",
+    "apikey", "secret", "clientsecret", "apisecret", "privatekey", "authorization",
+    "密码", "授权码", "令牌", "密钥",
+}
+
+
+def _check_credentials(value, *, kind=None, redact=False, labels=()):
+    """Refuse credential fields on write, omit them from pre-existing JSON on read."""
+    if isinstance(value, dict):
+        for key in list(value):
+            field = str(key).casefold().replace("_", "").replace("-", "").strip()
+            if field in CREDENTIAL_FIELDS and key not in labels:
+                if not redact:
+                    raise ValueError("请移除密码、令牌或密钥等凭据字段")
+                del value[key]
+            else:
+                # In these maps, keys are research topics (e.g. "Token"), not field names.
+                topics = (kind, key) in (("coverage", "aliases"), ("teachers", "reviews"))
+                _check_credentials(value[key], redact=redact, labels=value.get("targets", ()) if topics else ())
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_credentials(item, redact=redact)
+    return value
+
 
 def connect() -> sqlite3.Connection:
     path = Path(os.getenv("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3").expanduser()
@@ -30,15 +56,16 @@ def connect() -> sqlite3.Connection:
 
 def list_records(db, kind) -> list[dict]:
     rows = db.execute("SELECT body FROM records WHERE kind=? ORDER BY rowid", (kind,))
-    return [json.loads(row["body"]) for row in rows]
+    return [_check_credentials(json.loads(row["body"]), kind=kind, redact=True) for row in rows]
 
 
 def get_record(db, kind, id) -> dict | None:
     row = db.execute("SELECT body FROM records WHERE kind=? AND id=?", (kind, id)).fetchone()
-    return json.loads(row["body"]) if row else None
+    return _check_credentials(json.loads(row["body"]), kind=kind, redact=True) if row else None
 
 
 def put_record(db, kind, record) -> dict:
+    _check_credentials(record, kind=kind)
     record = {**record, "id": record.get("id") or str(uuid4())}
     if not isinstance(record["id"], str):
         raise ValueError("id 须为字符串")

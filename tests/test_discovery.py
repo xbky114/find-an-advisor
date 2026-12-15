@@ -161,6 +161,20 @@ class Discovery(unittest.TestCase):
         self.assertEqual(updated["evidence"], ["学生标记"])
         self.assertEqual(updated["automatic"]["evidence"], first["evidence"])
 
+    def test_research_topic_can_be_named_token(self):
+        profile = self.url + "/a"
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">甲</a>', profile: "研究方向：子词切分",
+        }
+        run("discovery.import", dict(self.plan, directions=["Token"], aliases={"Token": ["子词"]}))
+        [teacher] = run("state", {})["teachers"]
+        self.assertEqual(teacher["directions"], ["Token"])
+        run("discovery.review", {"reviews": [{
+            "id": teacher["id"], "direction": "Token", "match": "hit", "reason": "研究分词",
+            "source": profile, "quote": "子词切分",
+        }]})
+        self.assertEqual(run("state", {})["teachers"][0]["reviews"]["Token"]["match"], "hit")
+
     def test_semantic_review_requires_source_and_reuses_full_text(self):
         self.pages.update({
             "/faculty": '<a class="teacher" href="/s">徐老师</a>',

@@ -35,6 +35,20 @@ class StudentWorkflows(unittest.TestCase):
         self.assertNotIn("teachers", context)
         self.assertEqual(run("state", {})["experiences"], [])
 
+    def test_credential_fields_cannot_enter_the_student_profile(self):
+        project = {"name": "token 计数", "token_count": 30}
+        run("profile.update", {"projects": [project]})
+        for fields in ({"password": "private"}, {"projects": [{"extra": {"token": "private"}}]},
+                       {"apiKey": "private"}, {"mail": {"access_token": "private"}}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(ValueError) as error:
+                    run("profile.update", fields)
+                self.assertNotIn("private", str(error.exception))
+        for action in ("context", "state"):
+            result = run(action, {})
+            self.assertEqual(result["profile"]["projects"], [project])
+            self.assertNotIn("private", str(result))
+
     def test_preferences_keep_exceptions_sources_and_past_positions(self):
         old = run("preference.update", {
             "dimension": "出勤", "condition": "不能坐班", "source": "学生自述", "strength": "avoid",
@@ -82,6 +96,18 @@ class StudentWorkflows(unittest.TestCase):
         self.assertNotEqual(status, 0)
         self.assertIn("error", error)
         self.assertEqual(cli("context")[1]["profile"]["school"], "南大")
+
+    def test_piped_compare_honors_filters_without_filename(self):
+        first = run("contact.update", {"name": "陈老师"})
+        run("contact.update", {"name": "周老师"})
+        query = {"contact_ids": [first["id"]], "dimensions": ["工位"]}
+        process = subprocess.run(
+            [sys.executable, "-m", "advisor", "compare"], input=json.dumps(query),
+            capture_output=True, encoding="utf-8", timeout=5, check=True,
+        )
+        result = json.loads(process.stdout)
+        self.assertEqual(result["contacts"], [first])
+        self.assertEqual([row["dimension"] for row in result["rows"]], ["工位"])
 
     def test_cli_help_is_legible_on_non_utf8_windows_pipes(self):
         result = subprocess.run(

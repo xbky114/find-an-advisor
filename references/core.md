@@ -9,11 +9,13 @@ python -m advisor state
 python -m advisor serve --port 8765
 ```
 
-启动后访问 http://127.0.0.1:8765/ ，保持该进程运行即可脱离 Agent 操作；按 Ctrl+C 停止。端口冲突时改用其他端口。CLI 输入为一个 UTF-8 JSON 对象，文件名可换成 `-` 从标准输入读取。写操作不指定文件时也从标准输入读。无参数的读取命令直接执行。成功输出结果对象，错误输出 `{"error":"…"}` 并以非零状态退出。
+启动后访问 http://127.0.0.1:8765/ ，保持该进程运行即可脱离 Agent 操作；按 Ctrl+C 停止。端口冲突时改用其他端口。CLI 输入为一个 UTF-8 JSON 对象，文件名可换成 `-` 从标准输入读取。写操作不指定文件时也从标准输入读。`compare` 接受管道传入的筛选条件，在终端无参数运行时直接使用默认条件。成功输出结果对象，错误输出 `{"error":"…"}` 并以非零状态退出。
 
 本地同源页面通过 `GET /api/state` 读取或以 `Content-Type: application/json` 向 `POST /api` 提交 `{"action":"profile.update","data":{"grade":"大三"}}`。结果与 CLI 相同。面板支持本页操作、`discovery.update`、`discovery.rematch`。同源邮件请求交给 `advisor.mail.handle_web(action, data)`，仅授权审核、确认、草稿编辑及受限投递或导出，收件范围、附件和确认版本由邮件模块校验；不接受客户端命令、路径、账户或服务配置。采集和生成材料通过 CLI 处理。静态资源放在 `www/`，脚本要用本地独立文件，禁止内嵌脚本。
 
 ## 先读再写
+
+保存时会拒绝 `password`、`token`、`api_key` 等常见凭据字段，包括嵌套对象。读取旧档案会隐藏这些字段。原始数据库仍可能含有旧值，且程序无法识别自由文本中的所有凭据。
 
 - `context` 返回 `{profile,preferences,interests}` 的当前值，省略历史和大型名单。首次 profile 为 `{}`。先读此命令，已有资料只需补充。
 - `state` 返回 `{profile,preferences,interests,experiences,teachers,coverage,materials,drafts,contacts,notes}`，除 profile 外均为数组。
