@@ -1,0 +1,186 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import patch
+
+from advisor.core import run
+from advisor.server import make_server
+
+
+class StudentWorkflows(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, FAA_DB=str(Path(directory) / "data.db")))
+
+    def test_correct_older_cv_without_triggering_other_tasks(self):
+        run("profile.update", {"school": "江南大学", "grade": "大二", "source": "旧简历"})
+        run("profile.update", {"grade": "大三"})
+        state = run("state", {})
+        self.assertEqual((state["profile"]["school"], state["profile"]["grade"]), ("江南大学", "大三"))
+        self.assertFalse(state["teachers"] or state["drafts"] or state["materials"])
+
+    def test_reuse_spoken_background_and_add_only_explicit_interests(self):
+        run("profile.update", {"major": "计算机", "goals": "本科科研", "skip_preferences": True})
+        self.assertEqual(run("context", {})["interests"], [])
+        interest = run("interest.update", {"direction": "机器人", "reason": "喜欢控制"})
+        context = run("context", {})
+        self.assertTrue(context["profile"]["skip_preferences"])
+        self.assertEqual(context["interests"], [interest])
+        self.assertNotIn("teachers", context)
+        self.assertEqual(run("state", {})["experiences"], [])
+
+    def test_preferences_keep_exceptions_sources_and_past_positions(self):
+        old = run("preference.update", {
+            "dimension": "出勤", "condition": "不能坐班", "source": "学生自述", "strength": "avoid",
+        })
+        updated = run("preference.update", {
+            "id": old["id"], "condition": "不能每天坐班", "exceptions": "集中实验时可以",
+        })
+        run("preference.update", {"dimension": "投入强度", "origin": "inference"})
+        attendance, intensity = run("state", {})["preferences"]
+        self.assertEqual(attendance["history"][0]["condition"], "不能坐班")
+        self.assertEqual(attendance["history"][0]["source"], "学生自述")
+        self.assertIn("updated_at", attendance["history"][0])
+        self.assertEqual(updated["exceptions"], "集中实验时可以")
+        self.assertFalse(intensity["confirmed"])
+        self.assertNotIn("history", run("context", {})["preferences"][0])
+
+    def test_two_routes_and_delegated_steps_do_not_change_interests(self):
+        interest = run("interest.update", {"direction": "机器人", "attitude": "感兴趣"})
+        for choice, result in (("重调参数", "误差降低"), ("重复采集", "噪声依旧")):
+            trial = run("experience.update", {
+                "direction": "机器人", "interest_id": interest["id"], "sources": ["公开样本"],
+                "plan": "15 分钟观察", "steps": [{"choice": choice, "feedback": result}],
+            })
+            run("experience.update", {
+                "id": trial["id"], "reflection": "暂不喜欢标定", "delegated": "部署",
+                "omitted": "上机", "unknown": "长期感受",
+            })
+        state = run("state", {})
+        self.assertEqual([t["steps"][0]["feedback"] for t in state["experiences"]], ["误差降低", "噪声依旧"])
+        self.assertEqual(state["experiences"][1]["delegated"], "部署")
+        self.assertEqual(state["interests"], [interest])
+        self.assertEqual(state["preferences"], [])
+
+    def test_cli_reads_utf8_and_reports_input_errors_without_losing_data(self):
+        def cli(action, data=None):
+            process = subprocess.run(
+                [sys.executable, "-m", "advisor", action], input=data, capture_output=True,
+                encoding="utf-8", timeout=5,
+            )
+            return process.returncode, json.loads(process.stdout)
+
+        status, profile = cli("profile.update", '{"school":"南大"}')
+        self.assertEqual((status, profile["school"]), (0, "南大"))
+        status, error = cli("profile.update", "[]")
+        self.assertNotEqual(status, 0)
+        self.assertIn("error", error)
+        self.assertEqual(cli("context")[1]["profile"]["school"], "南大")
+
+    def test_cli_help_is_legible_on_non_utf8_windows_pipes(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "advisor", "--help"], capture_output=True, timeout=5,
+            env={**os.environ, "PYTHONIOENCODING": "ascii"}, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("python -m advisor", result.stdout)
+        self.assertIn("档案", result.stdout)
+
+    def test_unclear_reply_remains_verbatim_and_positive_reply_starts_followup(self):
+        contact = run("contact.reply", {"name": "周老师", "text": "之后再说"})
+        self.assertEqual(contact["status"], "contacted")
+        run("contact.reply", {"contact_id": contact["id"], "sentiment": "positive", "text": "下周面试"})
+        run("contact.update", {"id": contact["id"], "interview_at": "周三", "next_step": "准备汇报"})
+        [current] = run("state", {})["contacts"]
+        self.assertEqual(current["status"], "following")
+        self.assertEqual(current["replies"][0]["text"], "之后再说")
+        self.assertEqual(current["interview_at"], "周三")
+
+    def test_compare_uses_custom_dimensions_and_preserves_disagreement_and_unknowns(self):
+        run("profile.update", {"compare_dimensions": ["出勤", "选题"]})
+        run("preference.update", {"dimension": "出勤", "condition": "避免每天坐班"})
+        run("preference.update", {"dimension": "选题", "origin": "inference"})
+        first = run("contact.update", {"name": "陈老师"})
+        run("contact.update", {"name": "第二组"})
+        topic = {"contact_id": first["id"], "dimension": "出勤"}
+        run("note.update", {**topic, "kind": "intention", "source": "导师", "text": "尽量自由"})
+        run("note.update", {
+            **topic, "kind": "fact", "source": "组员", "text": "每天打卡", "conflict": True,
+        })
+        attendance, topic = run("compare", {})["rows"]
+        self.assertEqual(attendance["preferences"][0]["condition"], "避免每天坐班")
+        first_cell, other = attendance["cells"]
+        self.assertTrue(first_cell["conflict"] and first_cell["needs_review"])
+        self.assertEqual([n["source"] for n in first_cell["notes"]], ["导师", "组员"])
+        self.assertTrue(other["unknown"])
+        self.assertEqual(topic["preferences"], [])
+
+    def test_interview_lists_unresolved_issues_without_assuming_promises(self):
+        contact = run("contact.reply", {"name": "李老师", "sentiment": "positive", "text": "可以聊聊"})
+        run("preference.update", {"dimension": "出勤", "condition": "考试周请假"})
+        run("preference.update", {"dimension": "补贴", "origin": "inference"})
+        run("note.update", {
+            "contact_id": contact["id"], "dimension": "选题", "kind": "intention",
+            "source": "导师", "text": "以后可能独立做课题",
+        })
+        items = run("interview.prepare", {"contact_id": contact["id"]})["items"]
+        self.assertEqual([i["dimension"] for i in items], ["出勤", "选题"])
+        self.assertEqual(items[1]["notes"][0]["kind"], "intention")
+
+
+
+class LocalPanel(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, FAA_DB=str(Path(directory) / "data.db")))
+        root = Path(directory) / "www"
+        root.mkdir()
+        (root / "index.html").write_text("面板", encoding="utf-8")
+        (root / "app.js").write_text("app", encoding="utf-8")
+        (root.parent / "private").write_text("private", encoding="utf-8")
+        server = self.enterContext(make_server(0, web_root=root))
+        self.host = f"127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+    def request(self, path, payload=None, **headers):
+        client = HTTPConnection(self.host, timeout=5)
+        self.addCleanup(client.close)
+        if payload is None:
+            client.request("GET", path, headers=headers)
+        else:
+            headers.setdefault("Content-Type", "application/json")
+            headers.setdefault("Origin", "http://" + self.host)
+            client.request("POST", path, json.dumps(payload), headers)
+        response = client.getresponse()
+        return response.status, response.read()
+
+    def test_panel_and_cli_share_the_latest_profile(self):
+        run("profile.update", {"grade": "大一", "school": "工大"})
+        status, body = self.request("/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["profile"]["school"], "工大")
+        status, body = self.request("/api", {"action": "profile.update", "data": {"grade": "大二"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(run("context", {})["profile"]["grade"], "大二")
+
+    def test_cross_origin_and_non_json_forms_cannot_change_student_data(self):
+        update = {"action": "profile.update", "data": {"name": "forged"}}
+        self.assertEqual(self.request("/api", update, Origin="https://example.org")[0], 403)
+        self.assertEqual(self.request("/api/state", Host="example.org")[0], 403)
+        self.assertEqual(self.request("/api", update, **{"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.request("/api", {"action": "materials.create"})[0], 403)
+        self.assertEqual(self.request("/api", {"action": "discovery.crawl"})[0], 403)
+        self.assertEqual(run("context", {})["profile"], {})
+
+    def test_panel_serves_only_its_public_folder(self):
+        self.assertEqual(self.request("/"), (200, "面板".encode()))
+        self.assertEqual(self.request("/app.js?v=1"), (200, b"app"))
+        self.assertEqual(self.request("/%2e%2e/private")[0], 404)
+        self.assertEqual(self.request("/%2e%2e%5cprivate")[0], 404)
