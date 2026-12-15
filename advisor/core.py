@@ -60,15 +60,17 @@ def list_records(db, kind) -> list[dict]:
 
 
 def get_record(db, kind, id) -> dict | None:
+    if id is not None and not isinstance(id, str):
+        raise ValueError("id 须为字符串")
     row = db.execute("SELECT body FROM records WHERE kind=? AND id=?", (kind, id)).fetchone()
     return _check_credentials(json.loads(row["body"]), kind=kind, redact=True) if row else None
 
 
 def put_record(db, kind, record) -> dict:
     _check_credentials(record, kind=kind)
-    record = {**record, "id": record.get("id") or str(uuid4())}
-    if not isinstance(record["id"], str):
+    if "id" in record and not isinstance(record["id"], str):
         raise ValueError("id 须为字符串")
+    record = {**record, "id": record.get("id") or str(uuid4())}
     db.execute(
         """INSERT INTO records (kind, id, body) VALUES (?, ?, ?)
            ON CONFLICT(kind, id) DO UPDATE SET body=excluded.body""",

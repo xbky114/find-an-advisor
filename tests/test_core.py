@@ -49,6 +49,14 @@ class StudentWorkflows(unittest.TestCase):
             self.assertEqual(result["profile"]["projects"], [project])
             self.assertNotIn("private", str(result))
 
+    def test_invalid_action_inputs_use_the_same_user_error_contract(self):
+        for action, data in (
+            ("discovery.update", {"id": []}), ("discovery.read", {"limit": None}),
+            ("discovery.review", {"reviews": [None]}), ("materials.skill", {"kind": []}),
+        ):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                run(action, data)
+
     def test_preferences_keep_exceptions_sources_and_past_positions(self):
         old = run("preference.update", {
             "dimension": "出勤", "condition": "不能坐班", "source": "学生自述", "strength": "avoid",

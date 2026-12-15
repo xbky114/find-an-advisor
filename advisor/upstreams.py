@@ -75,7 +75,7 @@ def notice(kind):
 
 
 def skill(kind):
-    if kind not in SOURCES or kind == "pdf":
+    if not isinstance(kind, str) or kind not in SOURCES or kind == "pdf":
         raise ValueError("未知的技能")
     root = install(kind)
     return {"root": str(root), "entry": str(root / "SKILL.md"), "notice": notice(kind)}

@@ -124,11 +124,13 @@ def update(db, data):
 
 
 def read(db, data):
+    start, count = data.get("offset", 0), data.get("limit", 5)
+    if any(type(n) is not int or n < 0 for n in (start, count)):
+        raise ValueError("offset 和 limit 须为非负整数")
     rows = [t for t in list_records(db, "teachers") if in_scope(t, data)
             and (not t.get("archived") or "id" in data)
             and (not data.get("pending") or t.get("pending"))
             and ("id" not in data or t["id"] == data["id"])]
-    start, count = int(data.get("offset", 0)), int(data.get("limit", 5))
     items = rows[start:start+count]
     for item in items:
         item["sources"] = (get_record(db, "documents", item["id"]) or {}).get("sources", {})
@@ -137,7 +139,10 @@ def read(db, data):
 
 def review(db, data):
     reports = {}
-    for decision in data.get("reviews", []):
+    decisions = data.get("reviews")
+    if not isinstance(decisions, list) or not all(isinstance(d, dict) for d in decisions):
+        raise ValueError("reviews 须为判断对象数组")
+    for decision in decisions:
         teacher = get_record(db, "teachers", decision.get("id"))
         direction = decision.get("direction")
         if not teacher or direction not in teacher["targets"]:
@@ -145,7 +150,10 @@ def review(db, data):
         docs = get_record(db, "documents", teacher["id"])["sources"]
         source, quote = decision.get("source", ""), decision.get("quote", "")
         result = decision.get("match")
-        if result not in ("hit", "miss", "unknown") or not str(decision.get("reason", "")).strip():
+        reason = decision.get("reason", "")
+        if not all(isinstance(s, str) for s in (source, quote, reason)):
+            raise ValueError("来源、引文和理由须为文字")
+        if result not in ("hit", "miss", "unknown") or not reason.strip():
             raise ValueError("请记录命中、未命中或信息不足及判断理由")
         if result != "unknown" or source or quote:
             if not quote.strip() or quote not in docs.get(source, ""):
