@@ -307,3 +307,85 @@ class Discovery(unittest.TestCase):
         self.assertFalse(self.seen)
         self.assertFalse(run("discovery.read", {"id": created["id"]})["items"][0]["sources"])
         self.assertEqual(run("discovery.update", {"id": created["id"], "reset": True}), created)
+
+    def test_offline_import_reports_missing_directory_and_pagination_then_resumes_from_saved_pages(self):
+        def ingest(snapshots):
+            self.unit["snapshots"] = snapshots
+            cli = subprocess.run([sys.executable, "-m", "advisor", "discovery.import"],
+                                 input=json.dumps(self.plan).encode(), capture_output=True, timeout=10)
+            self.assertEqual(cli.returncode, 0, cli.stdout.decode())
+            report, = json.loads(cli.stdout)["coverage"]
+            self.assertEqual(run("state", {})["coverage"], [report])
+            return report
+
+        self.unit["expected"] = 2
+        directory, second = self.url + "/faculty", self.url + "/next"
+        missing = ingest({})
+        self.assertFalse(missing["complete"])
+        self.assertEqual(missing["failures"][0]["url"], directory)
+        partial = ingest({
+            directory: '<a class="teacher" href="/li">李</a><a href="/next">下一页</a>',
+            self.url + "/li": "研究方向：脉冲神经网络",
+        })
+        self.assertEqual((partial["total"], partial["hit"], partial["complete"]), (1, 1, False))
+        failure, = partial["failures"]
+        self.assertEqual((failure["kind"], failure["url"]), ("directory", second))
+        self.assertIn("快照", failure["error"])
+        self.assertIn(second, str(partial["gaps"]))
+        final = ingest({second: '<a class="teacher" href="/su">苏</a>', self.url + "/su": "研究方向：光学"})
+        self.assertEqual((final["total"], final["hit"], final["miss"]), (2, 1, 1))
+        self.assertTrue(final["complete"])
+        self.assertFalse(final["gaps"] or final["failures"] or self.seen)
+        self.assertCountEqual(["李", "苏"], [t["name"] for t in run("state", {})["teachers"]])
+
+    def test_offline_import_rejects_malformed_plan_before_replacing_saved_results(self):
+        self.unit["snapshots"] = {self.unit["url"]: '<a class="teacher" href="/li">李</a>',
+                                  self.url + "/li": "研究方向：脉冲神经网络"}
+        run("discovery.import", self.plan)
+        prior = run("state", {})
+        for invalid in (
+            {"units": []}, {"units": ["学院"]}, {"aliases": "同义词"},
+            {"units": [dict(self.unit, snapshots=[])]},
+            {"units": [dict(self.unit, snapshots={self.unit["url"]: 12})]},
+            {"units": [dict(self.unit, snapshots={"relative": "网页"})]},
+            {"units": [dict(self.unit, entries="not-a-list")]},
+            {"units": [dict(self.unit, expected="三人")]},
+            {"units": [dict(self.unit, profile_selector="a[")]},
+            {"units": [dict(self.unit, school="另一所学校"), {"department": ""}]},
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    run("discovery.import", {**self.plan, **invalid})
+                self.assertEqual(run("state", {}), prior)
+        self.assertFalse(self.seen)
+
+    def test_offline_blank_profile_snapshot_is_a_gap_until_text_arrives(self):
+        profile = self.url + "/wang"
+        self.unit.update(expected=1, snapshots={
+            self.unit["url"]: '<a class="teacher" href="/wang">王</a>',
+            profile: "   \n  ",
+        })
+        partial, = run("discovery.import", self.plan)["coverage"]
+        self.assertFalse(partial["complete"])
+        self.assertEqual((partial["profiles_ok"], partial["unknown"]), (0, 1))
+        self.assertEqual(partial["failures"][0]["url"], profile)
+        self.unit["snapshots"] = {profile: "研究方向：类脑计算"}
+        repaired, = run("discovery.import", self.plan)["coverage"]
+        self.assertTrue(repaired["complete"])
+        self.assertEqual((repaired["profiles_ok"], repaired["hit"]), (1, 1))
+
+    def test_academic_outputs_preserve_numbered_papers_and_exclude_site_navigation(self):
+        papers = [f"[{i}] Q. Li: Optical design {i}. Journal of Optics, 2013." for i in range(1, 11)]
+        self.unit["snapshots"] = {
+            self.unit["url"]: "".join(f'<a class="teacher" href="/{i}">教师{i}</a>' for i in range(3))
+        }
+        for i, footer in enumerate(("上一篇：周老师", "下一篇：汤老师", "页脚")):
+            self.unit["snapshots"][self.url + f"/{i}"] = (
+                "<h3>学术成果</h3>" + "\n\n".join(f"<p>{p}</p>" for p in papers)
+                + f"<div>{footer}</div><div>学院地址和联系电话</div>"
+            )
+        run("discovery.import", self.plan)
+        rows = run("state", {})["teachers"]
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            self.assertEqual(row["papers"], papers)

@@ -2,8 +2,10 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from uuid import uuid5, NAMESPACE_URL
 
+import soupsieve
 from bs4 import BeautifulSoup
 
 from .core import connect, delete_record, get_record, list_records, put_record
@@ -164,6 +166,8 @@ def criteria(old, data):
         raise ValueError("请提供目标方向")
     targets = list(dict.fromkeys(old.get("targets", []) + targets))
     aliases = old.get("aliases", {})
+    if not isinstance(data.get("aliases", {}), dict):
+        raise ValueError("aliases 须为方向到词组数组的映射")
     for target, terms in data.get("aliases", {}).items():
         aliases[target] = list(dict.fromkeys(aliases.get(target, []) + strings(terms, target)))
     return dict(targets=targets, aliases=aliases)
@@ -201,6 +205,39 @@ def rematch(db, data):
     return summary(updated)
 
 
+def validate_units(db, units):
+    """Validate the entire plan before replacing any prior coverage report."""
+    if not isinstance(units, list) or not units:
+        raise ValueError("units 须为非空的院系列表")
+    for unit in units:
+        if not isinstance(unit, dict) or any(not isinstance(unit.get(k), str) or not unit[k].strip()
+                                             for k in ("school", "department")):
+            raise ValueError("请为每个单位填写 school 和 department")
+        expected = unit.get("expected")
+        if expected is not None and (type(expected) is not int or expected < 0):
+            raise ValueError("expected 须为非负整数，总数未知时请省略")
+        snapshots = unit.get("snapshots", {})
+        if not isinstance(snapshots, dict) or not all(isinstance(v, str) for v in snapshots.values()):
+            raise ValueError("snapshots 须为绝对网址到网页文本的映射")
+        entries = strings(unit.get("entries", []), "entries")
+        if "url" in unit:
+            entries.extend(strings([unit["url"]], "url"))
+        if not entries:
+            previous = get_record(db, "coverage", uid(unit["school"], unit["department"]))
+            if not previous or not previous.get("entries"):
+                raise ValueError("请提供目录 url 或 entries")
+        for url in [*entries, *snapshots]:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                raise ValueError("目录与快照须使用无凭证的 HTTP(S) 绝对网址")
+        for key in ("profile_selector", "category_selector", "page_selector", "homepage_selector"):
+            if key in unit:
+                try:
+                    soupsieve.compile(unit[key])
+                except (TypeError, soupsieve.SelectorSyntaxError, NotImplementedError) as exc:
+                    raise ValueError(f"请检查 {key} 的 CSS 选择器") from exc
+
+
 def crawl_unit(db, reader, data, unit):
     identity = {"school": unit["school"], "department": unit["department"]}
     key = uid(*identity.values())
@@ -219,14 +256,15 @@ def crawl_unit(db, reader, data, unit):
         page_id = uid(key, url, wait)
         saved = get_record(db, "web_cache", page_id)
         snapshot = unit.get("snapshots", {}).get(url)
-        if snapshot:
+        if snapshot is not None and not snapshot.strip():
+            soup, base, error = None, url, "网页快照为空"
+        elif snapshot:
             soup, base, error = BeautifulSoup(snapshot, "html.parser"), url, ""
             with db:
                 saved = put_record(db, "web_cache", dict(id=page_id, html=snapshot, base=base, date=now()))
         elif saved and (not data.get("refresh") or (kind, url) in visits):
             soup, base, error = BeautifulSoup(saved["html"], "html.parser"), saved["base"], ""
         elif data["offline"]:
-            gaps.append("尚未访问或导入 " + url)
             soup, base, error = None, url, "缺少网页快照"
         else:
             soup, base, error = reader.read(url, wait)
@@ -282,6 +320,8 @@ def crawl_unit(db, reader, data, unit):
         if urls and not any(visits["profile", url]["ok"] for url in urls):
             gaps.append("该目录下全部介绍页无法访问 " + page)
     failures = [v for v in visits.values() if not v["ok"]]
+    if data["offline"]:
+        gaps.extend("尚未访问或导入 " + v["url"] for v in failures if v["kind"] != "directory")
     if not profiles:
         gaps.append("未取得教师名单")
     if expected is not None and len(profiles) != expected:
@@ -314,6 +354,7 @@ def summary(reports):
 def handle(action, data):
     with closing(connect()) as db:
         if action in ("discovery.crawl", "discovery.import"):
+            validate_units(db, data.get("units"))
             data = dict(data, offline=action == "discovery.import")
             reader = Reader()
             with reader.session:
