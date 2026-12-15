@@ -254,3 +254,36 @@ class Dashboard(unittest.TestCase):
         run("profile.update", {"skills":["绘图", "实验记录"]})
         self.save()
         expect(self.page.get_by_role("main")).to_contain_text("实验记录")
+
+    def test_controlled_mailbox_receives_only_a_confirmed_fresh_review(self):
+        import json
+        import sys
+        from pathlib import Path
+
+        mailbox = Path(os.environ["FAA_DB"]).with_name("mailbox.jsonl")
+        transport = Path(__file__).with_name("mailbox_stdio.py")
+        config = json.dumps({"command":sys.executable,
+                             "args":["-B","-X","utf8",str(transport),str(mailbox)],
+                             "account_name":"controlled"})
+        self.enterContext(patch.dict(os.environ, FAA_MAIL_MCP=config))
+        run("discovery.add", {"name":"许青","email":"xu@example.org","match":"hit"})
+        draft, = run("mail.prepare", {"scope":"hits"})["drafts"]
+        self.page.goto(self.base)
+        self.link("材料与邮件").click()
+        self.button("统一审核").click()
+        send = self.button("确认发送 1 封")
+        expect(send).to_be_disabled(timeout=1200)
+        consent = self.page.get_by_role("dialog").get_by_role("checkbox")
+        consent.check()
+        run("mail.update", {"id":draft["id"], "subject":"已更新的版本"})
+        send.click()
+        expect(self.page.get_by_role("alert")).to_contain_text("重新审核")
+        self.assertFalse(mailbox.exists())
+        self.page.keyboard.press("Escape")
+        self.button("统一审核").click()
+        expect(self.page.get_by_role("dialog")).to_contain_text("已更新的版本")
+        expect(send).to_be_disabled()
+        consent.check()
+        send.click()
+        expect(self.page.get_by_text("已发送", exact=True)).to_be_visible(timeout=30000)
+        self.assertEqual(json.loads(mailbox.read_text(encoding="utf-8"))["subject"],"已更新的版本")

@@ -26,7 +26,9 @@ function status(d) {
   return badge(label(stages,d.status),d.status === 'sent' ? '' : d.status === 'draft' ? 'neutral' : 'warn')
 }
 function body(d) {
-  return html`<p>收件人 · ${d.to || '邮箱待补充'}</p>
+  const teacher = state.teachers.find(t => t.id === d.teacher_id)
+  return html`<p>${[teacher?.school,teacher?.department].filter(Boolean).join(' · ')}</p>
+    <p>收件人 · ${d.to || '邮箱待补充'}</p>
     <p>称谓 · ${d.salutation}</p><p>主题 · ${d.subject}</p>
     <div class="letter prose">${d.body}</div>
     <p>附件 · ${d.attachments.length ? d.attachments.map(path).join('、') : '无'}</p>`
@@ -147,6 +149,12 @@ actions.review = async () => {
     ${configured && eligible.length ? button('仅导出草稿','export','','plain') : ''}`,
     eligible.length ? () => deliver(configured ? 'mail.send' : 'mail.export',
       configured ? {review_id,confirm:true} : {draft_ids}) : null,next)
+  const approve = dialog.querySelector('[name=approve]')
+  if (approve) {
+    const send = dialog.querySelector('[type=submit]')
+    send.disabled = true
+    approve.onchange = () => { send.disabled = !approve.checked }
+  }
 }
 actions.export = async () => {
   await deliver('mail.export',{draft_ids:checked(main,'drafts')})
@@ -159,3 +167,4 @@ async function deliver(action, payload) {
   notice(action === 'mail.export' ? '已导出 '+result.exported+' 封，未发送' :
     '发送 '+result.sent+' 封 · 失败 '+result.failed+' 封 · 待核实 '+result.uncertain+' 封 · 导出 '+result.exported+' 封')
 }
+
