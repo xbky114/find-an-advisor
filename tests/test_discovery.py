@@ -1,14 +1,19 @@
 """Exercise discovery through the command API against faculty websites we control."""
 
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
 from advisor.core import run
+from advisor.server import make_server
 
 
 class Discovery(unittest.TestCase):
@@ -256,3 +261,49 @@ class Discovery(unittest.TestCase):
         result = run("discovery.crawl", self.plan)
         self.assertFalse(result["complete"])
         self.assertEqual(self.seen, ["/faculty"])
+
+    def test_manual_teacher_for_letter_stays_separate_from_official_count_and_hits(self):
+        request = dict(name="何老师", school="江大", department="物理学院", note="学生提供")
+        cli = subprocess.run([sys.executable, "-m", "advisor", "discovery.add"],
+                             input=json.dumps(request).encode(), capture_output=True, timeout=10)
+        self.assertEqual(cli.returncode, 0, cli.stdout)
+        created = json.loads(cli.stdout)
+        self.assertFalse(self.seen)
+        self.assertEqual((created["match"], created["email"]), ("unknown", ""))
+        self.assertFalse(run("state", {})["coverage"])
+        run("discovery.update", {"id": created["id"], "email": "he@example.edu"})
+        self.pages.update({"/faculty": '<a class="teacher" href="/official">何老师</a>',
+                           "/official": "研究方向：脉冲神经网络"})
+        self.unit["expected"] = 1
+        run("discovery.crawl", self.plan)
+        report, = run("discovery.rematch", {"directions": ["光学"]})["coverage"]
+        self.assertTrue(report["complete"])
+        self.assertEqual((report["total"], report["hit"], report["unknown"], report["retained"]), (1, 1, 0, 0))
+        manual, official = run("state", {})["teachers"]
+        self.assertNotEqual(manual["id"], official["id"])
+        self.assertFalse(manual["archived"] or manual["visits"])
+        self.assertEqual((manual["email"], manual["match"]), ("he@example.edu", "unknown"))
+        with self.assertRaises(ValueError):
+            run("discovery.add", {"name": " "})
+
+    def test_panel_can_add_one_manual_hit_and_correct_the_department_without_a_search(self):
+        server = self.enterContext(make_server(0))
+        self.addCleanup(server.shutdown)
+        Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        host = f"127.0.0.1:{server.server_port}"
+        client = HTTPConnection(host, timeout=5)
+        self.addCleanup(client.close)
+        data = {"name": "林老师", "match": "hit", "directions": ["测绘"], "homepage": self.url + "/personal"}
+        client.request("POST", "/api", json.dumps({"action": "discovery.add", "data": data}),
+                       {"Content-Type": "application/json", "Origin": "http://" + host})
+        response = client.getresponse()
+        self.assertEqual(response.status, 200)
+        created = json.loads(response.read())
+        self.assertEqual((created["source"], created["match"], created["directions"]), ("manual", "hit", ["测绘"]))
+        run("discovery.update", {"id": created["id"], "department": "地学院"})
+        client.request("GET", "/api/state")
+        saved, = json.loads(client.getresponse().read())["teachers"]
+        self.assertEqual(saved["department"], "地学院")
+        self.assertFalse(self.seen)
+        self.assertFalse(run("discovery.read", {"id": created["id"]})["items"][0]["sources"])
+        self.assertEqual(run("discovery.update", {"id": created["id"], "reset": True}), created)
