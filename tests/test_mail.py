@@ -269,3 +269,33 @@ class MailWorkflow(unittest.TestCase):
         result = run("mail.send", {"review_id": review["review_id"], "confirm": True})
         self.assertEqual((1, 0), (result["exported"], result["uncertain"]))
         self.assertFalse(self.mailbox.exists())
+
+    def test_manually_supplied_english_teacher_and_registered_cv_are_reviewable(self):
+        professor = run("discovery.add", {"name": "Alex Li", "email": "alex@example.org"})
+        existing = self.material("cv", professor["id"], {"sections": {"个人介绍": ["方萍"]}})
+        supplied = self.folder / "student_copy.docx"
+        supplied.write_bytes(Path(existing["path"]).read_bytes())
+        cv = run("materials.register", {"kind": "cv", "teacher_id": professor["id"], "path": str(supplied)})
+        draft, = run("mail.prepare", {"teacher_ids": [professor["id"]], "attachments": [cv["id"]]})["drafts"]
+        self.assertEqual([], draft["issues"])
+        self.assertEqual([draft["id"]], run("mail.review", {"draft_ids": [draft["id"]]})["eligible"])
+        edited = run("mail.update", {"id": draft["id"], "salutation": "Dear Professor Li,",
+                                     "body": "Dear Professor Li,\nMay I ask about your group?"})
+        self.assertEqual([], edited["issues"])
+
+    def test_second_failed_attempt_also_expires_other_windows_confirmation(self):
+        self.enable_mailbox()
+        self.teacher(1, email="fail@example.org")
+        draft, = run("mail.prepare", {"scope": "hits"})["drafts"]
+        selection = {"draft_ids": [draft["id"]]}
+
+        def approval():
+            return {"review_id": run("mail.review", selection)["review_id"], "confirm": True}
+
+        self.assertEqual(1, run("mail.send", approval())["failed"])
+        self.mailbox.with_suffix(".retry").unlink()  # Simulate the same refusal again.
+        stale = approval()
+        self.assertEqual(1, run("mail.send", approval())["failed"])
+        with self.assertRaises(ValueError):
+            run("mail.send", stale)
+        self.assertFalse(self.mailbox.exists())
