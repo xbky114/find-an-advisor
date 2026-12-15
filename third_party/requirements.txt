@@ -1,0 +1,15 @@
+# Python 3.12+. Local CV, letter, editable PPTX and verification paths.
+python-docx>=1.2,<2
+rendercv[full]==2.8
+pypdf>=5
+python-pptx>=1.0.2,<2
+XlsxWriter>=3
+skia-pathops>=0.9.2
+uharfbuzz>=0.50
+PyYAML>=6
+Pillow>=10
+numpy>=1.26
+openpyxl>=3.1
+requests>=2.31
+beautifulsoup4>=4.12
+pywin32>=306; sys_platform == "win32"
