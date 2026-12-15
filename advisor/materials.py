@@ -9,11 +9,12 @@ from pathlib import Path
 from uuid import uuid4
 from contextlib import closing
 
-from .core import connect, get_record, put_record, delete_record
+from .core import connect, database_path, get_record, put_record, delete_record
 from .upstreams import BASE, notice, skill
 
 BACKGROUND = "name school major grade gpa rank courses skills honors language".split()
-PROJECT = "name role contribution method methods result results outcome date start end".split()
+PROJECT = ("name type role contribution method methods difficulty solution "
+           "result results outcome date start end period").split()
 
 
 def _facts(obj, fields):
@@ -158,8 +159,8 @@ def _target(db, kind, teacher_id):
     if not teacher_id and kind != "letter":
         return {}
     teacher = get_record(db, "teachers", _text(teacher_id, "teacher_id"))
-    if not teacher:
-        raise ValueError("未找到指定导师")
+    if not teacher or teacher.get("archived"):
+        raise ValueError("未找到指定导师或该导师已归档，请核对当前名单")
     fields = "name school department title research evidence homepage url".split()
     return {"teacher_id": teacher_id, "teacher": _facts(teacher, fields)}
 
@@ -186,8 +187,7 @@ def _letter(root, folder, task, result):
 
 
 def _workspace():
-    base = Path(os.environ.get("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3")
-    folder = base.expanduser().resolve().parent / "materials" / uuid4().hex
+    folder = database_path().parent / "materials" / uuid4().hex
     # Exporters add long nested staging paths on Windows.
     if os.name == "nt" and len(str(folder)) > 120 and not str(folder).startswith("\\\\"):
         folder = Path("\\\\?\\" + str(folder))

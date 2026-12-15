@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from .core import connect, delete_record, get_record, list_records, put_record
+from .core import connect, database_path, delete_record, get_record, list_records, put_record
 
 
 def _ids(values):
@@ -42,23 +42,35 @@ def _identity(teacher, address):
     for email in (address, teacher.get("email")):
         if isinstance(email, str) and email:
             keys.add("mail:" + email.strip().casefold())
-    for page in (teacher.get("homepage"), teacher.get("url")):
+    for page in (teacher.get("homepage"), teacher.get("url"), *teacher.get("homepages", [])):
         if isinstance(page, str) and page.startswith(("https://", "http://")):
             keys.add("page:" + page.split("://")[1].rstrip("/"))
     return keys
 
 
-def _greeting_matches(greeting, name):
+_TITLE = r"(?:老师|副?教授|博士|副?研究员|院士)"
+
+
+def _greeting(name):
     name = name.strip()
+    return name + ("您好！" if re.search(_TITLE + "$", name) else "老师您好！")
+
+
+def _greeting_matches(greeting, name):
+    name = re.sub(_TITLE + "$", "", name.strip()).strip()
     if not name or not greeting.strip() or len(greeting.splitlines()) != 1:
         return False
-    if greeting == f"{name}老师您好！":
+    if greeting == _greeting(name):
         return True
     if re.match(r"[\u3400-\u9fff]", name):
         title = re.escape(name) + "|" + re.escape(name[0])
-        return bool(re.fullmatch(fr"(?:尊敬的)?(?:{title})(?:老师|教授|博士|研究员|院士)[，, ]*(?:您好|你好)?[!！。,:：， ]*", greeting))
-    return any(re.search(fr"(?<!\w){re.escape(token)}(?!\w)", greeting, re.I)
-               for token in (name, name.split()[-1]))
+        return bool(re.fullmatch(fr"(?:尊敬的)?(?:{title}){_TITLE}[，, ]*(?:您好|你好)?[!！。,:：， ]*", greeting))
+    full = re.sub(r"^(?:professor|prof\.?|dr\.?)\s+", "", name, flags=re.I)
+    names = re.escape(full) + "|" + re.escape(full.split()[-1])
+    return bool(re.fullmatch(
+        fr"(?:(?:dear|hello|hi)\s+)?(?:(?:professor|prof\.?|dr\.?)\s+)?(?:{names})[,!: ]*",
+        greeting.strip(), re.I,
+    ))
 
 
 def _check(db, drafts):
@@ -76,10 +88,12 @@ def _check(db, drafts):
         address = draft["to"]
         keys = _identity(teacher, address)
         issues = []
+        if teacher.get("archived"):
+            issues.append("导师已归档，请在当前名单核实身份并重新准备草稿")
         if not re.fullmatch(r"[\w%+'-]+(?:\.[\w%+'-]+)*@[\w-]+(?:\.[\w-]+)+", address):
             issues.append("邮箱缺失或无效，请核实单一地址")
-        elif teacher.get("email") and teacher["email"].strip().casefold() != address.casefold():
-            issues.append("邮箱与导师记录不符，请先核实并修正名单")
+        elif (teacher.get("email") or "").strip().casefold() != address.casefold():
+            issues.append("名单邮箱缺失或与草稿不符，请先在导师名单核实并补正邮箱，再核对草稿")
         if not _greeting_matches(draft["salutation"], teacher["name"]) or not draft["body"].startswith(draft["salutation"]):
             issues.append("称谓与导师或正文不符")
         if not draft["subject"].strip() or re.search(r"[\r\n\x00]", draft["subject"]) or not draft["body"].strip():
@@ -96,7 +110,7 @@ def _check(db, drafts):
         if keys & contacts:
             issues.append("已有联系记录")
         if keys & seen:
-            issues.append("本批次收件人重复")
+            issues.append("本批次收件人可能重复，请核对邮箱与个人网址")
         if not issues:
             seen.update(keys)
         draft["issues"] = issues
@@ -128,6 +142,8 @@ def _edit(db, data):
 def _prepare(db, data):
     if "teacher_ids" in data and "scope" not in data:
         teachers = [_get(db, "teachers", i) for i in _ids(data["teacher_ids"])]
+        if any(t.get("archived") for t in teachers):
+            raise ValueError("所选导师已归档，请核对当前名单")
     elif data.get("scope") == "hits" and "teacher_ids" not in data:
         teachers = [t for t in list_records(db, "teachers")
                     if t.get("match") == "hit" and not t.get("archived")]
@@ -142,7 +158,7 @@ def _prepare(db, data):
         letters[target] = text
     drafts = []
     for teacher in teachers:
-        greeting = f"{teacher['name']}老师您好！"
+        greeting = _greeting(teacher["name"])
         body = (f"{greeting}\n\n想请教您，组里近期是否有适合本科生参与的科研工作？"
                 f"如果方便，也想了解入门需要做哪些准备。感谢您的时间！\n\n{profile.get('name', '')}")
         address = teacher.get("email") or ""
@@ -161,20 +177,24 @@ def _batch(db, values):
     # One read per material, shared across this operation. These same bytes are
     # used for export or delivery, even if the original changes after comparison.
     files = {}
-    identities = []
+    teachers = {}
+    materials = {}
     for draft in drafts:
         teacher = _get(db, "teachers", draft["teacher_id"])
-        identities.append((teacher["name"], sorted(_identity(teacher, draft["to"]))))
-        if not draft["issues"]:
-            for key in draft["attachments"]:
-                if key not in files:
-                    path = Path(_get(db, "materials", key)["path"])
-                    files[key] = (path, path.read_bytes())
+        teachers[teacher["id"]] = {k: teacher.get(k, "") for k in
+                                    ("name", "school", "department", "email", "url", "homepage", "homepages")}
+        for key in draft["attachments"]:
+            if key not in materials:
+                item = _get(db, "materials", key)
+                materials[key] = {k: item.get(k) for k in ("kind", "path", "teacher_id")}
+            if not draft["issues"] and key not in files:
+                path = Path(materials[key]["path"])
+                files[key] = (path, path.read_bytes())
     config = os.getenv("FAA_MAIL_MCP", "")
     batch = {"drafts": drafts, "eligible": [d["id"] for d in drafts if not d["issues"]],
-             "configured": bool(config)}
+             "teachers": teachers, "materials": materials, "configured": bool(config)}
     signatures = {key: (str(path), hashlib.sha256(raw).hexdigest()) for key, (path, raw) in files.items()}
-    payload = json.dumps([batch, signatures, identities, config], sort_keys=True)
+    payload = json.dumps([batch, signatures, config], sort_keys=True)
     return batch, files, hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -189,8 +209,7 @@ def _export(db, draft, files):
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         kind, subtype = mime.split("/", 1)
         message.add_attachment(raw, maintype=kind, subtype=subtype, filename=path.name)
-    db_path = Path(os.getenv("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3")
-    folder = db_path.expanduser().resolve().parent / "outbox"
+    folder = database_path().parent / "outbox"
     folder.mkdir(exist_ok=True, mode=0o700)
     output = folder / (uuid4().hex + ".eml")
     with output.open("xb") as stream:

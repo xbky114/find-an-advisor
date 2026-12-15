@@ -9,15 +9,48 @@ from importlib import import_module
 from pathlib import Path
 from uuid import uuid4
 
+from .coverage import coverage_summary
+
 
 COLLECTIONS = (
     "preferences", "interests", "experiences", "teachers", "coverage",
     "materials", "drafts", "contacts", "notes",
 )
 
+CREDENTIAL_FIELDS = {
+    "password", "passwd", "pwd", "passphrase", "apppassword", "smtppassword", "imappassword",
+    "token", "accesstoken", "refreshtoken", "authtoken", "apitoken", "bearertoken", "idtoken",
+    "apikey", "secret", "clientsecret", "apisecret", "privatekey", "authorization",
+    "密码", "授权码", "令牌", "密钥",
+}
+
+
+def _check_credentials(value, *, kind=None, redact=False, labels=()):
+    """Refuse credential fields on write, omit them from pre-existing JSON on read."""
+    if isinstance(value, dict):
+        for key in list(value):
+            field = str(key).casefold().replace("_", "").replace("-", "").strip()
+            if field in CREDENTIAL_FIELDS and key not in labels:
+                if not redact:
+                    raise ValueError("请移除密码、令牌或密钥等凭据字段")
+                del value[key]
+            else:
+                # In these maps, keys are research topics (e.g. "Token"), not field names.
+                topics = (kind, key) in (("coverage", "aliases"), ("teachers", "reviews"))
+                _check_credentials(value[key], redact=redact, labels=value.get("targets", ()) if topics else ())
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_credentials(item, redact=redact)
+    return value
+
+
+def database_path() -> Path:
+    path = Path(os.getenv("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3").expanduser()
+    return path.resolve()
+
 
 def connect() -> sqlite3.Connection:
-    path = Path(os.getenv("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3").expanduser()
+    path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(path, timeout=15)
     db.row_factory = sqlite3.Row
@@ -30,18 +63,21 @@ def connect() -> sqlite3.Connection:
 
 def list_records(db, kind) -> list[dict]:
     rows = db.execute("SELECT body FROM records WHERE kind=? ORDER BY rowid", (kind,))
-    return [json.loads(row["body"]) for row in rows]
+    return [_check_credentials(json.loads(row["body"]), kind=kind, redact=True) for row in rows]
 
 
 def get_record(db, kind, id) -> dict | None:
+    if id is not None and not isinstance(id, str):
+        raise ValueError("id 须为字符串")
     row = db.execute("SELECT body FROM records WHERE kind=? AND id=?", (kind, id)).fetchone()
-    return json.loads(row["body"]) if row else None
+    return _check_credentials(json.loads(row["body"]), kind=kind, redact=True) if row else None
 
 
 def put_record(db, kind, record) -> dict:
-    record = {**record, "id": record.get("id") or str(uuid4())}
-    if not isinstance(record["id"], str):
+    _check_credentials(record, kind=kind)
+    if "id" in record and not isinstance(record["id"], str):
         raise ValueError("id 须为字符串")
+    record = {**record, "id": record.get("id") or str(uuid4())}
     db.execute(
         """INSERT INTO records (kind, id, body) VALUES (?, ?, ?)
            ON CONFLICT(kind, id) DO UPDATE SET body=excluded.body""",
@@ -109,16 +145,23 @@ def _reply(db, data):
         raise ValueError("回复类型须为 positive、unclear 或 negative")
     if not isinstance(data.get("text"), str) or not data["text"].strip():
         raise ValueError("请保留回复原文 text")
+    contact = None
     if data.get("contact_id"):
         contact = _require(db, "contacts", data["contact_id"])
-    else:
+    elif data.get("teacher_id"):
+        linked = [c for c in list_records(db, "contacts") if c.get("teacher_id") == data["teacher_id"]]
+        if len(linked) > 1:
+            raise ValueError("该导师有多条联系记录，请指定 contact_id")
+        if linked:
+            contact = linked[0]
+    if contact is None:
         contact = _contact(db, {k: data[k] for k in ("teacher_id", "name", "email") if k in data})
     reply = {
         "sentiment": sentiment, "text": data["text"],
         "source": data.get("source") or "学生提供", "date": data.get("date") or date.today().isoformat(),
     }
     changes = {"id": contact["id"], "replies": [*contact.get("replies", []), reply]}
-    if sentiment == "positive":
+    if sentiment == "positive" and contact.get("status", "contacted") == "contacted":
         changes["status"] = "following"
     return _save(db, "contacts", changes)
 
@@ -202,7 +245,8 @@ def run(action: str, data: dict) -> dict:
         db.execute("BEGIN" if action in {"context", "state", "compare", "interview.prepare"} else "BEGIN IMMEDIATE")
         profile = get_record(db, "profile", "me") or {}
         if action == "state":
-            return {"profile": profile, **{key: list_records(db, key) for key in COLLECTIONS}}
+            records = {key: list_records(db, key) for key in COLLECTIONS}
+            return {"profile": profile, **records, "coverage_summary": coverage_summary(records["coverage"])}
         if action == "context":
             result = {"profile": profile}
             for kind in ("preferences", "interests"):

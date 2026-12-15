@@ -29,6 +29,16 @@ class Materials(unittest.TestCase):
         for private in ["不想打卡", "内部笔记", "考虑留校", "周老师"]:
             self.assertNotIn(private, str(brief))
 
+    def test_project_details_reach_the_writer_and_corrections_expire_the_task(self):
+        facts = {"name": "小车", "type": "科研", "period": "大一", "difficulty": "漂移", "solution": "校准"}
+        run("profile.update", {"projects": [dict(facts, reflection="喜欢", notes="私密", source="旧简历")]})
+        task = run("materials.create", {"kind": "cv"})
+        self.assertEqual(task["student"]["projects"], [facts])
+        run("profile.update", {"projects": [dict(facts, solution="重采数据")]})
+        with self.assertRaisesRegex(ValueError, "画像"):
+            run("materials.create", {"task_id": task["task_id"], "result": {"sections": {"经历": ["小车"]}}})
+        self.assertFalse(run("state", {})["materials"])
+
     def test_chinese_cv_uses_current_contribution_and_survives_reopen(self):
         from docx import Document
 

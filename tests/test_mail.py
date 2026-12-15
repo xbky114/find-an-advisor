@@ -65,6 +65,38 @@ class MailWorkflow(unittest.TestCase):
         edited = run("mail.update", {"id": plain["id"], "letter_id": letter["id"]})
         self.assertEqual(edited["body"], text["body"])
 
+    def test_joint_appointment_sharing_only_a_second_site_is_flagged(self):
+        shared = "https://example.org/faculty/lin"
+        for index, site in enumerate((shared, shared + "/", shared + "2")):
+            main = f"https://faculty{index}.example.org/lin"
+            self.teacher(index, name="林诺", homepage=main, homepages=[main, site])
+        drafts = run("mail.prepare", {"scope": "hits"})["drafts"]
+        ids = [d["id"] for d in drafts]
+        review = run("mail.review", {"draft_ids": ids})
+        self.assertEqual(review["eligible"], [ids[0], ids[2]])
+        self.assertIn("重复", str(review["drafts"][1]["issues"]))
+        run("contact.update", {"teacher_id": "1"})
+        self.assertFalse(run("mail.review", {"draft_ids": [ids[0]]})["eligible"])
+
+    def test_existing_chinese_title_is_used_once(self):
+        self.teacher(1, name="何老师")
+        self.teacher(2, name="王教授")
+        he, wang = run("mail.prepare", {"scope": "hits"})["drafts"]
+        self.assertEqual([he["salutation"], wang["salutation"]], ["何老师您好！", "王教授您好！"])
+        self.assertFalse(he["issues"] or wang["issues"])
+        typo = "何老师老师您好！"
+        bad = run("mail.update", {"id": he["id"], "salutation": typo, "body": typo + "请教您一个问题"})
+        self.assertIn("称谓", str(bad["issues"]))
+
+    def test_english_greeting_accepts_surname_or_matching_full_name(self):
+        self.teacher(1, name="John Li")
+        [draft] = run("mail.prepare", {"scope": "hits"})["drafts"]
+        for name, valid in (("Anne Li", False), ("Li", True), ("John Li", True)):
+            greeting = f"Dear Professor {name},"
+            run("mail.update", {"id": draft["id"], "salutation": greeting, "body": greeting + "\nHello!"})
+            review = run("mail.review", {"draft_ids": [draft["id"]]})
+            self.assertEqual(bool(review["eligible"]), valid, greeting)
+
     def test_t11_review_filters_changed_greetings_wrong_cv_and_duplicate_contacts(self):
         self.teacher(1, name="林诺", homepage="https://example.org/lin/")
         self.teacher(2, name="林诺", department="计算系", homepage="https://example.org/lin")
@@ -118,6 +150,21 @@ class MailWorkflow(unittest.TestCase):
         part, = message.iter_attachments()
         self.assertEqual(Path(cv["path"]).read_bytes(), part.get_payload(decode=True))
         self.assertEqual(1, run("mail.export", selection)["exported"])
+
+    def test_school_department_and_roster_address_changes_expire_approval(self):
+        teacher = run("discovery.add", {"name": "王晨", "match": "hit", "email": "wang@example.org"})
+        [draft] = run("mail.prepare", {"scope": "hits"})["drafts"]
+        selection = {"draft_ids": [draft["id"]]}
+        for change in ({"school": "江大"}, {"department": "自动化系"}, {"email": ""}):
+            review = run("mail.review", selection)
+            self.assertEqual(review["eligible"], selection["draft_ids"])
+            run("discovery.update", {"id": teacher["id"], **change})
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "重新审核"):
+                run("mail.send", {"review_id": review["review_id"], "confirm": True})
+        self.assertFalse(run("mail.review", selection)["eligible"])
+        self.assertEqual(run("mail.export", selection)["exported"], 0)
+        run("discovery.update", {"id": teacher["id"], "email": "wang@example.org"})
+        self.assertEqual(run("mail.review", selection)["eligible"], selection["draft_ids"])
 
     def test_review_expires_after_edits_file_replacement_or_changed_sender(self):
         self.teacher(1)

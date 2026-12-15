@@ -1,4 +1,4 @@
-"""One listing per department and profile URL. Keep visits and research evidence independent."""
+"""One active listing per department and profile URL. Keep past occupants separate."""
 
 from contextlib import closing
 from datetime import datetime, timezone
@@ -9,6 +9,7 @@ import soupsieve
 from bs4 import BeautifulSoup
 
 from .core import connect, delete_record, get_record, list_records, put_record
+from .coverage import FAILURE_LIMIT, coverage_summary
 from .faculty import Reader, fields, full_text, homepages, roster
 
 
@@ -29,7 +30,7 @@ SYNONYMS = {
 
 
 def match(teacher, docs, criteria):
-    evidence, directions, pending = [], [], []
+    evidence, directions, pending = {}, [], []
     uncertain = False
     for target in criteria["targets"]:
         review = teacher.get("reviews", {}).get(target)
@@ -37,7 +38,8 @@ def match(teacher, docs, criteria):
             if review["match"] == "hit":
                 directions.append(target)
             uncertain |= review["match"] == "unknown"
-            evidence.append(" · ".join(filter(None, (target, review["reason"], review.get("quote"), review.get("source")))))
+            evidence[target] = " · ".join(filter(None, (
+                target, review["reason"], review.get("quote"), review.get("source"))))
             continue
         pending.append(target)
         terms = [target, *SYNONYMS.get(target, []), *criteria["aliases"].get(target, [])]
@@ -46,16 +48,24 @@ def match(teacher, docs, criteria):
                          if any(term.casefold() in line.casefold() for term in terms)), None)
             if line:
                 directions.append(target)
-                evidence.append(f"{target} · {line} · {url}")
+                evidence[target] = f"{target} · {line} · {url}"
                 break
     sufficient = (teacher["research"] not in ("", "暂无", "无", "待更新") or teacher["papers"])
     result = "hit" if directions else "unknown" if uncertain or (pending and not sufficient) else "miss"
-    automatic = dict(match=result, directions=directions, evidence=evidence)
+    automatic = dict(match=result, directions=directions, evidence=list(evidence.values()))
+    prior_targets = teacher.get("targets", [])
     teacher.update(automatic=automatic, pending=pending, targets=criteria["targets"])
     teacher.update(automatic)
     teacher.update(teacher["manual"])
     if teacher["match"] != "hit":
         teacher["directions"] = []
+        return
+    # A list edited for previously considered topics must not hide later matches.
+    for field, by_target in (("directions", {d: d for d in directions}), ("evidence", evidence)):
+        if field in teacher["manual"]:
+            scope = teacher.setdefault("manual_targets", {}).setdefault(field, prior_targets)
+            additions = [item for target, item in by_target.items() if target not in scope]
+            teacher[field] = list(dict.fromkeys(teacher["manual"][field] + additions))
 
 
 def strings(value, field):
@@ -93,6 +103,8 @@ def update(db, data):
     entered = row.get("source") == "manual"
     if data.get("reset"):
         row["manual"] = {}
+        row.pop("manual_targets", None)
+        row.pop("note", None)
     for key, value in data.items():
         if key in ("id", "reset"):
             continue
@@ -109,8 +121,10 @@ def update(db, data):
             raise ValueError(f"字段或类型无效 {key}")
         elif key == "name" and not value.strip():
             raise ValueError("请填写导师姓名")
-        if row.get(key) != value:
+        if key == "match" or row.get(key) != value:
             row["manual"][key] = value
+            if not entered and key in ("directions", "evidence"):
+                row.setdefault("manual_targets", {})[key] = row["targets"]
     row.update(row["original"])
     if entered:
         row.update(row["manual"])
@@ -124,11 +138,13 @@ def update(db, data):
 
 
 def read(db, data):
+    start, count = data.get("offset", 0), data.get("limit", 5)
+    if any(type(n) is not int or n < 0 for n in (start, count)):
+        raise ValueError("offset 和 limit 须为非负整数")
     rows = [t for t in list_records(db, "teachers") if in_scope(t, data)
             and (not t.get("archived") or "id" in data)
             and (not data.get("pending") or t.get("pending"))
             and ("id" not in data or t["id"] == data["id"])]
-    start, count = int(data.get("offset", 0)), int(data.get("limit", 5))
     items = rows[start:start+count]
     for item in items:
         item["sources"] = (get_record(db, "documents", item["id"]) or {}).get("sources", {})
@@ -137,7 +153,10 @@ def read(db, data):
 
 def review(db, data):
     reports = {}
-    for decision in data.get("reviews", []):
+    decisions = data.get("reviews")
+    if not isinstance(decisions, list) or not all(isinstance(d, dict) for d in decisions):
+        raise ValueError("reviews 须为判断对象数组")
+    for decision in decisions:
         teacher = get_record(db, "teachers", decision.get("id"))
         direction = decision.get("direction")
         if not teacher or direction not in teacher["targets"]:
@@ -145,7 +164,10 @@ def review(db, data):
         docs = get_record(db, "documents", teacher["id"])["sources"]
         source, quote = decision.get("source", ""), decision.get("quote", "")
         result = decision.get("match")
-        if result not in ("hit", "miss", "unknown") or not str(decision.get("reason", "")).strip():
+        reason = decision.get("reason", "")
+        if not all(isinstance(s, str) for s in (source, quote, reason)):
+            raise ValueError("来源、引文和理由须为文字")
+        if result not in ("hit", "miss", "unknown") or not reason.strip():
             raise ValueError("请记录命中、未命中或信息不足及判断理由")
         if result != "unknown" or source or quote:
             if not quote.strip() or quote not in docs.get(source, ""):
@@ -199,6 +221,8 @@ def rematch(db, data):
         if in_scope(report, data):
             report.update(criteria(report, data))
             for row in directory_rows(db, report):
+                if row.get("archived"):
+                    continue
                 match(row, get_record(db, "documents", row["id"])["sources"], report)
                 put_record(db, "teachers", row)
             updated.append(recount(db, report))
@@ -251,9 +275,9 @@ def crawl_unit(db, reader, data, unit):
 
     visits = {}
 
-    def visit(kind, url):
+    def visit(kind, url, owner=None):
         wait = unit.get("wait_for" if kind == "directory" else kind + "_wait_for")
-        page_id = uid(key, url, wait)
+        page_id = uid(owner or key, url, wait)
         saved = get_record(db, "web_cache", page_id)
         snapshot = unit.get("snapshots", {}).get(url)
         if snapshot is not None and not snapshot.strip():
@@ -268,28 +292,42 @@ def crawl_unit(db, reader, data, unit):
             soup, base, error = None, url, "缺少网页快照"
         else:
             soup, base, error = reader.read(url, wait)
-            if not soup and saved:
-                with db:
-                    delete_record(db, "web_cache", page_id)
             if soup:
                 with db:
                     saved = put_record(db, "web_cache", dict(id=page_id, html=str(soup), base=base, date=now()))
+        if not soup and saved:
+            with db:
+                delete_record(db, "web_cache", page_id)
         visits[kind, url] = dict(kind=kind, url=url, ok=not error, error=error,
                                  date=saved["date"] if saved and not error else now())
         return soup, base
 
     profiles, pages, gaps = roster(dict(unit, entries=entries), visit)
+    # Use roster fields before manual edits. Keep stable IDs for unchanged and returning
+    # faculty, including records from versions that keyed a listing only by URL.
+    prior_ids = {}
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for row in directory_rows(db, report):
+            original = row.get("original", row)
+            url, name = original["url"], original["name"]
+            prior_ids[url, name] = row["id"]
+            if profiles.get(url) != name:
+                if not row.get("archived"):
+                    put_record(db, "teachers", dict(row, archived=True))
+                if url not in profiles and not unit.get("confirmed_removed"):
+                    gaps.append(f"本次目录未见此前的 {row['name']} · {row['url']}")
     for url, name in profiles.items():
-        teacher_id = uid(key, url)
+        teacher_id = prior_ids.get((url, name)) or uid(key, url, name)
         original_docs = (get_record(db, "documents", teacher_id) or {}).get("sources", {})
-        docs = original_docs.copy()
-        soup, base = visit("profile", url)
+        docs = {}
+        soup, base = visit("profile", url, teacher_id)
         homes = []
         if soup:
             docs[url] = full_text(soup)
             homes = homepages(unit, soup, base)
         for home in homes:
-            page, _ = visit("homepage", home)
+            page, _ = visit("homepage", home, teacher_id)
             if page:
                 docs[home] = full_text(page)
         history = [visits["profile", url]] + [visits["homepage", home] for home in homes]
@@ -301,21 +339,14 @@ def crawl_unit(db, reader, data, unit):
             db.execute("BEGIN IMMEDIATE")
             previous = get_record(db, "teachers", teacher_id)
             if previous:
-                teacher.update(favorite=previous["favorite"], manual=previous["manual"])
+                teacher.update(favorite=previous["favorite"], manual=previous["manual"],
+                               manual_targets=previous.get("manual_targets", {}), targets=previous["targets"])
                 if docs == original_docs:
                     teacher["reviews"] = previous.get("reviews", {})
             match(teacher, docs, report)
             put_record(db, "documents", {"id": teacher_id, "sources": docs})
             put_record(db, "teachers", teacher)
 
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        current = {uid(key, url) for url in profiles}
-        for row in directory_rows(db, report):
-            if row["id"] not in current:
-                put_record(db, "teachers", dict(row, archived=True))
-                if not unit.get("confirmed_removed"):
-                    gaps.append(f"本次目录未见此前的 {row['name']} · {row['url']}")
     for page, urls in pages.items():
         if urls and not any(visits["profile", url]["ok"] for url in urls):
             gaps.append("该目录下全部介绍页无法访问 " + page)
@@ -326,8 +357,8 @@ def crawl_unit(db, reader, data, unit):
         gaps.append("未取得教师名单")
     if expected is not None and len(profiles) != expected:
         gaps.append(f"目录应有 {expected} 人，实际识别 {len(profiles)} 人")
-    if len(failures) >= 100:
-        gaps.append("仍有至少一百个访问失败项")
+    if len(failures) >= FAILURE_LIMIT:
+        gaps.append(f"仍有至少 {FAILURE_LIMIT} 个访问失败项")
     if gaps:
         status = "未完成"
     elif expected is None:
@@ -344,11 +375,7 @@ def crawl_unit(db, reader, data, unit):
 
 
 def summary(reports):
-    failures = sum(len(r.get("failures", [])) for r in reports)
-    complete = bool(reports) and failures < 100 and all(r.get("complete") for r in reports)
-    status = "已核对目录" if complete else "未完成或目录总数待核实"
-    return dict(coverage=reports, failure_count=failures, complete=complete,
-                status=f"{status}，合计 {failures} 个访问失败项")
+    return dict(coverage=reports, **coverage_summary(reports))
 
 
 def handle(action, data):

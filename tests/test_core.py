@@ -35,6 +35,28 @@ class StudentWorkflows(unittest.TestCase):
         self.assertNotIn("teachers", context)
         self.assertEqual(run("state", {})["experiences"], [])
 
+    def test_credential_fields_cannot_enter_the_student_profile(self):
+        project = {"name": "token 计数", "token_count": 30}
+        run("profile.update", {"projects": [project]})
+        for fields in ({"password": "private"}, {"projects": [{"extra": {"token": "private"}}]},
+                       {"apiKey": "private"}, {"mail": {"access_token": "private"}}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(ValueError) as error:
+                    run("profile.update", fields)
+                self.assertNotIn("private", str(error.exception))
+        for action in ("context", "state"):
+            result = run(action, {})
+            self.assertEqual(result["profile"]["projects"], [project])
+            self.assertNotIn("private", str(result))
+
+    def test_invalid_action_inputs_use_the_same_user_error_contract(self):
+        for action, data in (
+            ("discovery.update", {"id": []}), ("discovery.read", {"limit": None}),
+            ("discovery.review", {"reviews": [None]}), ("materials.skill", {"kind": []}),
+        ):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                run(action, data)
+
     def test_preferences_keep_exceptions_sources_and_past_positions(self):
         old = run("preference.update", {
             "dimension": "出勤", "condition": "不能坐班", "source": "学生自述", "strength": "avoid",
@@ -83,6 +105,18 @@ class StudentWorkflows(unittest.TestCase):
         self.assertIn("error", error)
         self.assertEqual(cli("context")[1]["profile"]["school"], "南大")
 
+    def test_piped_compare_honors_filters_without_filename(self):
+        first = run("contact.update", {"name": "陈老师"})
+        run("contact.update", {"name": "周老师"})
+        query = {"contact_ids": [first["id"]], "dimensions": ["工位"]}
+        process = subprocess.run(
+            [sys.executable, "-m", "advisor", "compare"], input=json.dumps(query),
+            capture_output=True, encoding="utf-8", timeout=5, check=True,
+        )
+        result = json.loads(process.stdout)
+        self.assertEqual(result["contacts"], [first])
+        self.assertEqual([row["dimension"] for row in result["rows"]], ["工位"])
+
     def test_cli_help_is_legible_on_non_utf8_windows_pipes(self):
         result = subprocess.run(
             [sys.executable, "-m", "advisor", "--help"], capture_output=True, timeout=5,
@@ -101,6 +135,27 @@ class StudentWorkflows(unittest.TestCase):
         self.assertEqual(current["status"], "following")
         self.assertEqual(current["replies"][0]["text"], "之后再说")
         self.assertEqual(current["interview_at"], "周三")
+
+    def test_reply_by_teacher_continues_the_same_interview(self):
+        teacher = run("discovery.add", {"name": "王师"})
+        linked = {"teacher_id": teacher["id"]}
+        contact = run("contact.update", {**linked, "status": "scheduled", "interview_at": "周一"})
+        run("contact.reply", {**linked, "sentiment": "positive", "text": "周一见"})
+        [current] = run("state", {})["contacts"]
+        self.assertEqual(current["id"], contact["id"])
+        self.assertEqual(current["replies"][0]["text"], "周一见")
+        self.assertEqual((current["status"], current["interview_at"]), ("scheduled", "周一"))
+
+    def test_reply_to_ambiguous_teacher_requires_an_explicit_contact(self):
+        teacher = run("discovery.add", {"name": "王师"})
+        linked = {"teacher_id": teacher["id"]}
+        first = run("contact.update", linked)
+        run("contact.update", linked)
+        reply = {**linked, "sentiment": "positive", "text": "有空聊聊"}
+        with self.assertRaisesRegex(ValueError, "contact_id"):
+            run("contact.reply", reply)
+        run("contact.reply", {**reply, "contact_id": first["id"]})
+        self.assertEqual([c["status"] for c in run("state", {})["contacts"]], ["following", "contacted"])
 
     def test_compare_uses_custom_dimensions_and_preserves_disagreement_and_unknowns(self):
         run("profile.update", {"compare_dimensions": ["出勤", "选题"]})

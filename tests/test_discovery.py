@@ -20,7 +20,7 @@ class Discovery(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, FAA_DB=str(Path(directory) / "db"),
-                                     FAA_ALLOW_LOOPBACK="1", FAA_DELAY="0"))
+                                     FAA_ALLOW_LOOPBACK="1", FAA_DELAY="0", FAA_MAIL_MCP=""))
         self.pages, self.seen = {}, []
         site = self
 
@@ -161,6 +161,69 @@ class Discovery(unittest.TestCase):
         self.assertEqual(updated["evidence"], ["学生标记"])
         self.assertEqual(updated["automatic"]["evidence"], first["evidence"])
 
+    def test_reset_clears_manual_note_and_keeps_favorite(self):
+        self.pages.update({"/faculty": '<a class="teacher" href="/a">甲</a>', "/a": "类脑计算"})
+        run("discovery.crawl", self.plan)
+        [teacher] = run("state", {})["teachers"]
+        run("discovery.update", {"id": teacher["id"], "note": "人工备注", "favorite": True})
+        run("discovery.update", {"id": teacher["id"], "reset": True})
+        [reset] = run("state", {})["teachers"]
+        self.assertTrue(reset["favorite"])
+        self.assertFalse(reset["manual"] or reset.get("note"))
+
+    def test_new_matches_and_reviews_supplement_the_student_original_decision(self):
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">甲</a>',
+            "/a": "研究方向：类脑计算、森林生态和树轮重建",
+        })
+        run("discovery.crawl", self.plan)
+        [teacher] = run("state", {})["teachers"]
+        run("discovery.update", {"id": teacher["id"], "match": "hit", "directions": ["学生补充"],
+                                 "evidence": ["学生原判断"]})
+        run("discovery.rematch", {"directions": ["森林生态", "古气候"]})
+        [before] = run("state", {})["teachers"]
+        self.assertEqual(before["directions"], ["学生补充", "森林生态"])
+        run("discovery.review", {"reviews": [{
+            "id": teacher["id"], "direction": "古气候", "match": "hit", "source": self.url + "/a",
+            "quote": "树轮重建", "reason": "重建历史气候",
+        }]})
+        run("discovery.crawl", dict(self.plan, refresh=True))
+        [after] = run("state", {})["teachers"]
+        self.assertEqual(after["directions"], ["学生补充", "森林生态", "古气候"])
+        self.assertEqual(after["evidence"][0], "学生原判断")
+        self.assertIn("森林生态", after["evidence"][1])
+        self.assertIn("重建历史气候", after["evidence"][2])
+        run("discovery.update", {"id": teacher["id"], "match": "miss"})
+        run("discovery.rematch", {"directions": ["树轮"]})
+        [excluded] = run("state", {})["teachers"]
+        self.assertEqual((excluded["match"], excluded["directions"]), ("miss", []))
+
+    def test_explicit_miss_remains_effective_even_when_the_initial_filter_agreed(self):
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">甲</a><a class="teacher" href="/b">乙</a>',
+            "/a": "研究方向：森林生态", "/b": "研究方向：森林生态",
+        })
+        run("discovery.crawl", self.plan)
+        first, other = run("state", {})["teachers"]
+        run("discovery.update", {"id": first["id"], "match": "miss"})
+        run("discovery.update", {"id": other["id"], "note": "继续了解"})
+        run("discovery.rematch", {"directions": ["森林生态"]})
+        self.assertEqual([t["match"] for t in run("state", {})["teachers"]], ["miss", "hit"])
+
+    def test_research_topic_can_be_named_token(self):
+        profile = self.url + "/a"
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">甲</a>', profile: "研究方向：子词切分",
+        }
+        run("discovery.import", dict(self.plan, directions=["Token"], aliases={"Token": ["子词"]}))
+        [teacher] = run("state", {})["teachers"]
+        self.assertEqual(teacher["directions"], ["Token"])
+        run("discovery.review", {"reviews": [{
+            "id": teacher["id"], "direction": "Token", "match": "hit", "reason": "研究分词",
+            "source": profile, "quote": "子词切分",
+        }]})
+        self.assertEqual(run("state", {})["teachers"][0]["reviews"]["Token"]["match"], "hit")
+
     def test_semantic_review_requires_source_and_reuses_full_text(self):
         self.pages.update({
             "/faculty": '<a class="teacher" href="/s">徐老师</a>',
@@ -249,6 +312,80 @@ class Discovery(unittest.TestCase):
         self.assertEqual(result["failure_count"], 100)
         self.assertFalse(result["complete"])
         self.assertIn("100", result["status"])
+        summary = run("state", {})["coverage_summary"]
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["failure_count"], 100)
+
+    def test_refresh_drops_detached_homepage_from_current_email_and_evidence(self):
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">Alex</a>',
+            "/a": '<a href="/old">个人主页</a>',
+            "/old": "研究方向：类脑计算 old@example.org",
+        })
+        run("discovery.crawl", self.plan)
+        [original] = run("discovery.read", {})["items"]
+        self.assertEqual(original["email"], "old@example.org")
+        self.pages["/a"] = '<a href="/new">个人主页</a>'
+        self.pages["/new"] = '研究方向：气象学'
+        run("discovery.crawl", dict(self.plan, refresh=True))
+        [current] = run("discovery.read", {})["items"]
+        self.assertEqual(current["id"], original["id"])
+        self.assertEqual((current["email"], current["match"]), ("", "miss"))
+        self.assertNotIn(self.url + "/old", current["sources"])
+        self.assertFalse(current["evidence"])
+
+    def test_reassigned_profile_archives_old_person_and_blocks_their_outreach(self):
+        profile = self.url + "/a"
+        self.unit.update(expected=1, snapshots={
+            self.unit["url"]: '<a class="teacher" href="/a">Alex</a>',
+            profile: '<a href="/alex">个人主页</a>',
+            self.url + "/alex": "研究方向：类脑计算 alex@example.org",
+        })
+        run("discovery.import", self.plan)
+        [alex] = run("discovery.read", {})["items"]
+        run("discovery.update", {"id": alex["id"], "favorite": True, "note": "学生备注"})
+        run("discovery.review", {"reviews": [{
+            "id": alex["id"], "direction": "类脑计算", "match": "hit", "reason": "研究方向",
+            "source": self.url + "/alex", "quote": "类脑计算",
+        }]})
+        task = run("materials.create", {"kind": "cv", "teacher_id": alex["id"]})
+        cv = run("materials.create", {"task_id": task["task_id"], "result": {
+            "name": "乔宁", "sections": {"教育": ["自动化"]},
+        }})
+        [draft] = run("mail.prepare", {"scope": "hits", "attachments": [cv["id"]]})["drafts"]
+        selection = {"draft_ids": [draft["id"]]}
+        approval = run("mail.review", selection)
+        self.assertEqual(approval["eligible"], selection["draft_ids"])
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">Sarah</a>', profile: "研究方向：类脑计算",
+        }
+        run("discovery.import", dict(self.plan, refresh=True))
+        [sarah] = run("discovery.read", {})["items"]
+        self.assertNotEqual(sarah["id"], alex["id"])
+        self.assertEqual((sarah["name"], sarah["email"]), ("Sarah", ""))
+        self.assertFalse(sarah["favorite"] or sarah["manual"] or sarah.get("reviews"))
+        self.assertTrue(run("discovery.read", {"id": alex["id"]})["items"][0]["archived"])
+        self.assertFalse(run("mail.review", selection)["eligible"])
+        with self.assertRaises(ValueError):
+            run("mail.send", {"review_id": approval["review_id"], "confirm": True})
+        with self.assertRaises(ValueError):
+            run("mail.prepare", {"teacher_ids": [alex["id"]]})
+        with self.assertRaises(ValueError):
+            run("materials.create", {"kind": "letter", "teacher_id": alex["id"]})
+        [new] = run("mail.prepare", {"scope": "hits", "attachments": [cv["id"]]})["drafts"]
+        self.assertIn("附件", str(new["issues"]))
+
+    def test_reassigned_url_does_not_reuse_cached_owner_during_partial_import(self):
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">Alex</a>',
+            self.url + "/a": "类脑计算 alex@example.org",
+        }
+        run("discovery.import", self.plan)
+        self.unit["snapshots"] = {self.unit["url"]: '<a class="teacher" href="/a">Sarah</a>'}
+        for _ in range(2):
+            run("discovery.import", self.plan)
+            [current] = run("discovery.read", {})["items"]
+            self.assertEqual((current["name"], current["email"], current["sources"]), ("Sarah", "", {}))
 
     def test_t07_never_accept_stale_cached_page_after_failed_refresh(self):
         self.pages["/faculty"] = '<a class="teacher" href="/s">苏</a>'

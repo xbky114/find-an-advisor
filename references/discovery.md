@@ -44,6 +44,8 @@
 
 ## 逐人逐方向复核
 
+刷新后只使用当前介绍页及其所列主页成功读取的原文。若同一介绍页在目录中的原始姓名变更，系统把原导师归档，为新姓名单独保留记录。旧导师的人工备注、确认、草稿与专属附件仍归原导师。即使只是姓名拼写变化，也请核对身份和当前邮箱，再为当前记录准备材料与邮件。
+
 采集器仅用词组和别名预筛。主 Agent 必须阅读全员，包括未命中者和访问失败者，完成语义判断。
 
 1. `discovery.read` 输入 `{"pending":true,"limit":5}`，可选 school、department、id 或 offset。返回 total 和 items，每项含逐网址全文 sources、提取的论文 papers、待复核方向 pending。批量可调，一次装不下时逐人读。对照教师本人研究、论文标题及方法与应用，不计站点导航词，检查遗漏的主页。所有材料仅用于本次判断。
@@ -55,6 +57,7 @@
 
 3. 反复读取 pending=true 的第一批并写回，直到 total 为零。补抓资料变动后重新复核。新增方向先运行 `discovery.rematch`，例如 `{"directions":["古气候重建"],"aliases":{"古气候重建":["树轮"]}}`，可用 school、department 限定。它仅在本地追加方向，复用正文，保留人工判断。逐人复核后仅补查新涉及的院系。
 4. 人工修改用 `discovery.update`，如 `{"id":"教师id","favorite":true,"match":"hit","directions":["古气候重建"],"evidence":["学生确认"]}`。也可单独改 name、email、title、research、homepage、url、note。manual 保留改动，original、automatic 和 reviews 保留来源与判断。`{"id":"教师id","reset":true}` 撤销人工覆盖，收藏保留。
+   人工编辑的方向和依据覆盖编辑时已有的方向范围，后续新增方向的匹配及复核会追加展示。明确改判为未命中的记录保留该判断，直至学生修改或撤销。
 
 ## 交付检查
 

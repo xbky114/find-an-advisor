@@ -25,13 +25,13 @@ function troubles(d) {
 function status(d) {
   return badge(label(stages,d.status),d.status === 'sent' ? '' : d.status === 'draft' ? 'neutral' : 'warn')
 }
-function body(d) {
-  const teacher = state.teachers.find(t => t.id === d.teacher_id)
+function body(d, teacher, attachmentPath) {
   return html`<p>${[teacher?.school,teacher?.department].filter(Boolean).join(' · ')}</p>
+    ${teacher?.email !== d.to ? html`<p>名单邮箱 · ${teacher?.email || '待核实'}</p>` : ''}
     <p>收件人 · ${d.to || '邮箱待补充'}</p>
     <p>称谓 · ${d.salutation}</p><p>主题 · ${d.subject}</p>
     <div class="letter prose">${d.body}</div>
-    <p>附件 · ${d.attachments.length ? d.attachments.map(path).join('、') : '无'}</p>`
+    <p>附件 · ${d.attachments.length ? d.attachments.map(attachmentPath).join('、') : '无'}</p>`
 }
 function card(d) {
   return html`<article>
@@ -43,7 +43,7 @@ function card(d) {
     <p>${d.to || '邮箱待补充'} · ${d.subject} · ${d.attachments.length} 个附件</p>
     ${troubles(d)}
     ${d.export_path ? html`<p>已导出 · ${d.export_path} ${button('复制路径','copy',d.export_path,'plain')}</p>` : ''}
-    <details><summary>查看正文与附件</summary>${body(d)}</details>
+    <details><summary>查看正文与附件</summary>${body(d,state.teachers.find(t => t.id === d.teacher_id),path)}</details>
   </article>`
 }
 export function mail() {
@@ -137,13 +137,13 @@ actions.review = async () => {
   const draft_ids = checked(main,'drafts')
   if (!draft_ids.length) throw new Error('请先勾选要审核的草稿')
   const result = await api('mail.review',{draft_ids})
-  const {drafts,eligible,configured,review_id} = result
+  const {drafts,eligible,configured,review_id,teachers,materials} = result
   const next = configured ? '确认发送 '+eligible.length+' 封' : '导出可编辑草稿'
   modal('统一审核',html`<p>本次选择 ${drafts.length} 封，可${configured?'发送':'导出'} ${eligible.length} 封。存在问题的邮件会跳过。</p>
     ${configured ? '' : html`<p>未配置邮件服务。仅导出到本地，邮件保持未发送状态。</p>`}
     ${drafts.map(d => html`<article>
-      <div class="row"><h3>${name(d)}</h3>${status(d)}${eligible.includes(d.id)?badge('可处理'):badge('跳过','warn')}</div>
-      ${troubles(d)}${body(d)}</article>`)}
+      <div class="row"><h3>${teachers[d.teacher_id].name}</h3>${status(d)}${eligible.includes(d.id)?badge('可处理'):badge('跳过','warn')}</div>
+      ${troubles(d)}${body(d,teachers[d.teacher_id],id => materials[id].path)}</article>`)}
     ${eligible.length && configured ? html`<article>
       <label class="check"><input name="approve" type="checkbox" required>我已逐封核对收件人、正文与附件，同意发送本批次内通过检查的邮件。</label></article>` : ''}
     ${configured && eligible.length ? button('仅导出草稿','export','','plain') : ''}`,

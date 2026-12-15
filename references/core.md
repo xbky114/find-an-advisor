@@ -9,14 +9,16 @@ python -m advisor state
 python -m advisor serve --port 8765
 ```
 
-启动后访问 http://127.0.0.1:8765/ ，保持该进程运行即可脱离 Agent 操作；按 Ctrl+C 停止。端口冲突时改用其他端口。CLI 输入为一个 UTF-8 JSON 对象，文件名可换成 `-` 从标准输入读取。写操作不指定文件时也从标准输入读。无参数的读取命令直接执行。成功输出结果对象，错误输出 `{"error":"…"}` 并以非零状态退出。
+启动后访问 http://127.0.0.1:8765/ ，保持该进程运行即可脱离 Agent 操作；按 Ctrl+C 停止。端口冲突时改用其他端口。CLI 输入为一个 UTF-8 JSON 对象，文件名可换成 `-` 从标准输入读取。写操作不指定文件时也从标准输入读。`compare` 接受管道传入的筛选条件，在终端无参数运行时直接使用默认条件。成功输出结果对象，错误输出 `{"error":"…"}` 并以非零状态退出。
 
 本地同源页面通过 `GET /api/state` 读取或以 `Content-Type: application/json` 向 `POST /api` 提交 `{"action":"profile.update","data":{"grade":"大三"}}`。结果与 CLI 相同。面板支持本页操作、`discovery.update`、`discovery.rematch`。同源邮件请求交给 `advisor.mail.handle_web(action, data)`，仅授权审核、确认、草稿编辑及受限投递或导出，收件范围、附件和确认版本由邮件模块校验；不接受客户端命令、路径、账户或服务配置。采集和生成材料通过 CLI 处理。静态资源放在 `www/`，脚本要用本地独立文件，禁止内嵌脚本。
 
 ## 先读再写
 
+保存时会拒绝 `password`、`token`、`api_key` 等常见凭据字段，包括嵌套对象。读取旧档案会隐藏这些字段。原始数据库仍可能含有旧值，且程序无法识别自由文本中的所有凭据。
+
 - `context` 返回 `{profile,preferences,interests}` 的当前值，省略历史和大型名单。首次 profile 为 `{}`。先读此命令，已有资料只需补充。
-- `state` 返回 `{profile,preferences,interests,experiences,teachers,coverage,materials,drafts,contacts,notes}`，除 profile 外均为数组。
+- `state` 返回 `{profile,preferences,interests,experiences,teachers,coverage,coverage_summary,materials,drafts,contacts,notes}`。profile 和 coverage_summary 为对象，其余为数组。coverage_summary 提供所有院系的覆盖状态、是否完成和失败总数。
 - 下表中 `*.update` 直接接收字段，返回保存后的整条记录。除单例 profile 外，新增省略 id，修改传已保存的字符串 id。未提及字段保留，数组整体替换。由系统维护 `updated_at` 和历史，不回传这些字段来覆盖。未知信息留空。每次保存独立生效，不会启动其他任务。
 
 | 操作 | 字段与示例 |
@@ -26,7 +28,7 @@ python -m advisor serve --port 8765
 | `interest.update` | `{"direction":"类脑计算","route":"神经形态芯片","reason":"低功耗","familiarity":"入门","attitude":"想了解"}`。只在明确表达兴趣时写入并向学生回显。 |
 | `experience.update` | `{"direction":"类脑计算","route":"芯片","sources":["论文、链接等"],"plan":"目标、材料、时间、任务","steps":[{"choice":"换输入","feedback":"输出变化"}],"reflection":"本人感受","delegated":"环境配置","omitted":"硬件实测","unknown":"长期调试","status":"paused"}`。支持 interest_id。记录不会自动修改方向态度或跨任务偏好。 |
 | `contact.update` | `{"name":"林老师","email":"lin@example.org","status":"contacted","interview_at":"2026-12-28T10:00+08:00","next_step":"整理汇报","remarks":"线上"}`。也可指定 teacher_id 引用名单中的导师。 |
-| `contact.reply` | `{"contact_id":"已有联系记录的 id","text":"下周聊聊","sentiment":"positive","date":"2026-12-16","source":"邮件"}`。也可用 name 或 teacher_id 直接建档。sentiment 为 positive / unclear / negative，默认 unclear。positive 自动转为 following，含义不明时只保留原文。返回含 replies 数组的联系记录。 |
+| `contact.reply` | `{"contact_id":"已有联系记录的 id","text":"下周聊聊","sentiment":"positive","date":"2026-12-16","source":"邮件"}`。也可传 teacher_id，自动复用唯一关联记录，有多条时请指定 contact_id。尚未联系过的导师可用 name 或 teacher_id 建档。sentiment 为 positive / unclear / negative，默认 unclear。positive 将 contacted 转为 following，保留已安排的面试及后续阶段。含义不明时只保留原文。返回含 replies 数组的联系记录。 |
 | `note.update` | `{"contact_id":"联系记录 id","dimension":"出勤","text":"通常每周三天","source":"在读组员","date":"2026-12-16","kind":"fact","remarks":"考试周另议","conflict":true}`。kind 为 fact / intention / promise / inference。不同来源各新增一条；conflict 标注已经发现的冲突，未知时不填。 |
 
 ## 面试与横向比较
