@@ -1,0 +1,294 @@
+"""One listing per department and profile URL. Keep visits and research evidence independent."""
+
+from contextlib import closing
+from datetime import datetime, timezone
+from uuid import uuid5, NAMESPACE_URL
+
+from bs4 import BeautifulSoup
+
+from .core import connect, delete_record, get_record, list_records, put_record
+from .faculty import Reader, fields, full_text, homepages, roster
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def uid(*parts):
+    return str(uuid5(NAMESPACE_URL, repr(parts)))
+
+
+SYNONYMS = {
+    "类脑计算": ["类脑", "脉冲神经网络", "神经形态", "neuromorphic", "spiking neural", "brain-inspired"],
+    "机器人": ["机械臂", "灵巧手", "具身智能", "robotics", "robot manipulation"],
+    "自然语言处理": ["语言模型", "机器翻译", "文本生成", "natural language processing", "NLP"],
+    "计算机视觉": ["图像分割", "目标检测", "三维重建", "computer vision"],
+}
+
+
+def match(teacher, docs, criteria):
+    evidence, directions, pending = [], [], []
+    uncertain = False
+    for target in criteria["targets"]:
+        review = teacher.get("reviews", {}).get(target)
+        if review:
+            if review["match"] == "hit":
+                directions.append(target)
+            uncertain |= review["match"] == "unknown"
+            evidence.append(" · ".join(filter(None, (target, review["reason"], review.get("quote"), review.get("source")))))
+            continue
+        pending.append(target)
+        terms = [target, *SYNONYMS.get(target, []), *criteria["aliases"].get(target, [])]
+        for url, text in docs.items():
+            line = next((line for line in text.splitlines()
+                         if any(term.casefold() in line.casefold() for term in terms)), None)
+            if line:
+                directions.append(target)
+                evidence.append(f"{target} · {line} · {url}")
+                break
+    sufficient = (teacher["research"] not in ("", "暂无", "无", "待更新") or teacher["papers"])
+    result = "hit" if directions else "unknown" if uncertain or (pending and not sufficient) else "miss"
+    automatic = dict(match=result, directions=directions, evidence=evidence)
+    teacher.update(automatic=automatic, pending=pending, targets=criteria["targets"])
+    teacher.update(automatic)
+    teacher.update(teacher["manual"])
+    if teacher["match"] != "hit":
+        teacher["directions"] = []
+
+
+def strings(value, field):
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ValueError(field + " 须为非空字符串组成的数组")
+    return [s.strip() for s in value]
+
+
+def update(db, data):
+    row = get_record(db, "teachers", data.get("id"))
+    if not row:
+        raise ValueError("教师不存在")
+    report = get_record(db, "coverage", uid(row["school"], row["department"]))
+    if data.get("reset"):
+        row["manual"] = {}
+    for key, value in data.items():
+        if key in ("id", "reset"):
+            continue
+        if key == "favorite" and isinstance(value, bool):
+            row[key] = value
+            continue
+        if key in ("directions", "evidence"):
+            value = strings(value, key)
+        elif key == "match":
+            if value not in ("hit", "miss", "unknown"):
+                raise ValueError("无效匹配结果")
+        elif key not in ("name", "title", "research", "email", "homepage", "url", "note") or not isinstance(value, str):
+            raise ValueError(f"字段或类型无效 {key}")
+        if row.get(key) != value:
+            row["manual"][key] = value
+    row.update(row["original"])
+    match(row, get_record(db, "documents", row["id"])["sources"], report)
+    put_record(db, "teachers", row)
+    recount(db, report)
+    return row
+
+
+def read(db, data):
+    rows = [t for t in list_records(db, "teachers") if in_scope(t, data)
+            and (not t.get("archived") or "id" in data)
+            and (not data.get("pending") or t.get("pending"))
+            and ("id" not in data or t["id"] == data["id"])]
+    start, count = int(data.get("offset", 0)), int(data.get("limit", 5))
+    items = rows[start:start+count]
+    for item in items:
+        item["sources"] = get_record(db, "documents", item["id"])["sources"]
+    return {"items": items, "total": len(rows)}
+
+
+def review(db, data):
+    reports = {}
+    for decision in data.get("reviews", []):
+        teacher = get_record(db, "teachers", decision.get("id"))
+        direction = decision.get("direction")
+        if not teacher or direction not in teacher["targets"]:
+            raise ValueError("请核对教师和目标方向")
+        docs = get_record(db, "documents", teacher["id"])["sources"]
+        source, quote = decision.get("source", ""), decision.get("quote", "")
+        result = decision.get("match")
+        if result not in ("hit", "miss", "unknown") or not str(decision.get("reason", "")).strip():
+            raise ValueError("请记录命中、未命中或信息不足及判断理由")
+        if result != "unknown" or source or quote:
+            if not quote.strip() or quote not in docs.get(source, ""):
+                raise ValueError("引用须来自该教师已保存网页的原文")
+        teacher.setdefault("reviews", {})[direction] = dict(
+            match=result, source=source, quote=quote, reason=decision["reason"], date=now())
+        key = uid(teacher["school"], teacher["department"])
+        if key not in reports:
+            reports[key] = get_record(db, "coverage", key)
+        match(teacher, docs, reports[key])
+        put_record(db, "teachers", teacher)
+    return summary([recount(db, report) for report in reports.values()])
+
+
+def criteria(old, data):
+    targets = strings(data.get("directions"), "directions")
+    if not targets:
+        raise ValueError("请提供目标方向")
+    targets = list(dict.fromkeys(old.get("targets", []) + targets))
+    aliases = old.get("aliases", {})
+    for target, terms in data.get("aliases", {}).items():
+        aliases[target] = list(dict.fromkeys(aliases.get(target, []) + strings(terms, target)))
+    return dict(targets=targets, aliases=aliases)
+
+
+def in_scope(row, data):
+    return all(k not in data or data[k] == row[k] for k in ("school", "department"))
+
+
+def recount(db, report):
+    rows = [t for t in list_records(db, "teachers") if in_scope(t, report)]
+    report["retained"] = sum(bool(t.get("archived")) for t in rows)
+    rows = [t for t in rows if not t.get("archived")]
+    for result in ("hit", "miss", "unknown"):
+        report[result] = sum(t["match"] == result for t in rows)
+    report["pending"] = sum(bool(t["pending"]) for t in rows)
+    report["missing"] = {key: sum(not t.get(key) for t in rows)
+                         for key in ("name", "title", "research", "email", "homepage")}
+    return put_record(db, "coverage", report)
+
+
+def rematch(db, data):
+    updated = []
+    for report in list_records(db, "coverage"):
+        if in_scope(report, data):
+            report.update(criteria(report, data))
+            for row in list_records(db, "teachers"):
+                if in_scope(row, report):
+                    match(row, get_record(db, "documents", row["id"])["sources"], report)
+                    put_record(db, "teachers", row)
+            updated.append(recount(db, report))
+    return summary(updated)
+
+
+def crawl_unit(db, reader, data, unit):
+    identity = {"school": unit["school"], "department": unit["department"]}
+    key = uid(*identity.values())
+    old = get_record(db, "coverage", key) or {}
+    entries = list(dict.fromkeys(old.get("entries", []) + unit.get("entries", []) +
+                                 ([unit["url"]] if unit.get("url") else [])))
+    expected = unit.get("expected", old.get("expected"))
+    report = dict(identity, id=key, expected=expected, entries=entries, complete=False, status="采集中", **criteria(old, data))
+    with db:
+        put_record(db, "coverage", {**old, **report})
+
+    visits = {}
+
+    def visit(kind, url):
+        wait = unit.get("wait_for" if kind == "directory" else kind + "_wait_for")
+        page_id = uid(key, url, wait)
+        saved = get_record(db, "web_cache", page_id)
+        snapshot = unit.get("snapshots", {}).get(url)
+        if snapshot:
+            soup, base, error = BeautifulSoup(snapshot, "html.parser"), url, ""
+            with db:
+                saved = put_record(db, "web_cache", dict(id=page_id, html=snapshot, base=base, date=now()))
+        elif saved and (not data.get("refresh") or (kind, url) in visits):
+            soup, base, error = BeautifulSoup(saved["html"], "html.parser"), saved["base"], ""
+        elif data["offline"]:
+            gaps.append("尚未访问或导入 " + url)
+            soup, base, error = None, url, "缺少网页快照"
+        else:
+            soup, base, error = reader.read(url, wait)
+            if not soup and saved:
+                with db:
+                    delete_record(db, "web_cache", page_id)
+            if soup:
+                with db:
+                    saved = put_record(db, "web_cache", dict(id=page_id, html=str(soup), base=base, date=now()))
+        visits[kind, url] = dict(kind=kind, url=url, ok=not error, error=error,
+                                 date=saved["date"] if saved and not error else now())
+        return soup, base
+
+    profiles, pages, gaps = roster(dict(unit, entries=entries), visit)
+    for url, name in profiles.items():
+        teacher_id = uid(key, url)
+        original_docs = (get_record(db, "documents", teacher_id) or {}).get("sources", {})
+        docs = original_docs.copy()
+        soup, base = visit("profile", url)
+        homes = []
+        if soup:
+            docs[url] = full_text(soup)
+            homes = homepages(unit, soup, base)
+        for home in homes:
+            page, _ = visit("homepage", home)
+            if page:
+                docs[home] = full_text(page)
+        history = [visits["profile", url]] + [visits["homepage", home] for home in homes]
+        teacher = dict(identity, id=teacher_id, url=url, name=name, homepages=homes,
+                       homepage=next(iter(homes), ""), collected_at=max(v["date"] for v in history),
+                       archived=False, visits=history, favorite=False, manual={}, **fields(docs))
+        teacher["original"] = {k: teacher[k] for k in ("name", "title", "research", "email", "homepage", "url")}
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = get_record(db, "teachers", teacher_id)
+            if previous:
+                teacher.update(favorite=previous["favorite"], manual=previous["manual"])
+                if docs == original_docs:
+                    teacher["reviews"] = previous.get("reviews", {})
+            match(teacher, docs, report)
+            put_record(db, "documents", {"id": teacher_id, "sources": docs})
+            put_record(db, "teachers", teacher)
+
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        current = {uid(key, url) for url in profiles}
+        for row in list_records(db, "teachers"):
+            if in_scope(row, report) and row["id"] not in current:
+                put_record(db, "teachers", dict(row, archived=True))
+                if not unit.get("confirmed_removed"):
+                    gaps.append(f"本次目录未见此前的 {row['name']} · {row['url']}")
+    for page, urls in pages.items():
+        if urls and not any(visits["profile", url]["ok"] for url in urls):
+            gaps.append("该目录下全部介绍页无法访问 " + page)
+    failures = [v for v in visits.values() if not v["ok"]]
+    if not profiles:
+        gaps.append("未取得教师名单")
+    if expected is not None and len(profiles) != expected:
+        gaps.append(f"目录应有 {expected} 人，实际识别 {len(profiles)} 人")
+    if len(failures) >= 100:
+        gaps.append("仍有至少一百个访问失败项")
+    if gaps:
+        status = "未完成"
+    elif expected is None:
+        status = "已遍历已知目录，总数未知"
+    else:
+        status = "目录人数已核对" + ("，仍有零散访问失败" if failures else "")
+    homes = [v for v in visits.values() if v["kind"] == "homepage"]
+    report.update(total=len(profiles), pages=list(pages), failures=failures, gaps=gaps,
+                  profiles_ok=sum(v["kind"] == "profile" and v["ok"] for v in visits.values()),
+                  homepages=len(homes), homepages_ok=sum(v["ok"] for v in homes),
+                  status=status, complete=not gaps and expected is not None)
+    with db:
+        return recount(db, report)
+
+
+def summary(reports):
+    failures = sum(len(r.get("failures", [])) for r in reports)
+    complete = bool(reports) and failures < 100 and all(r.get("complete") for r in reports)
+    status = "已核对目录" if complete else "未完成或目录总数待核实"
+    return dict(coverage=reports, failure_count=failures, complete=complete,
+                status=f"{status}，合计 {failures} 个访问失败项")
+
+
+def handle(action, data):
+    with closing(connect()) as db:
+        if action in ("discovery.crawl", "discovery.import"):
+            data = dict(data, offline=action == "discovery.import")
+            reader = Reader()
+            with reader.session:
+                return summary([crawl_unit(db, reader, data, unit) for unit in data["units"]])
+        local = {"discovery.rematch": rematch, "discovery.update": update,
+                 "discovery.read": read, "discovery.review": review}
+        if action in local:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                return local[action](db, data)
+        raise ValueError("未知检索操作")
