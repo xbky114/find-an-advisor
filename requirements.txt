@@ -1,0 +1,5 @@
+# Full find-an-advisor environment, Python 3.12
+-r third_party/requirements.txt
+playwright>=1.50,<2
+mcp==2.3.0
+uv==0.13.15
