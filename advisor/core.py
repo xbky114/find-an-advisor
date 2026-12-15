@@ -9,6 +9,8 @@ from importlib import import_module
 from pathlib import Path
 from uuid import uuid4
 
+from .coverage import coverage_summary
+
 
 COLLECTIONS = (
     "preferences", "interests", "experiences", "teachers", "coverage",
@@ -243,7 +245,8 @@ def run(action: str, data: dict) -> dict:
         db.execute("BEGIN" if action in {"context", "state", "compare", "interview.prepare"} else "BEGIN IMMEDIATE")
         profile = get_record(db, "profile", "me") or {}
         if action == "state":
-            return {"profile": profile, **{key: list_records(db, key) for key in COLLECTIONS}}
+            records = {key: list_records(db, key) for key in COLLECTIONS}
+            return {"profile": profile, **records, "coverage_summary": coverage_summary(records["coverage"])}
         if action == "context":
             result = {"profile": profile}
             for kind in ("preferences", "interests"):

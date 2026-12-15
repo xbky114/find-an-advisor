@@ -300,6 +300,9 @@ class Discovery(unittest.TestCase):
         self.assertEqual(result["failure_count"], 100)
         self.assertFalse(result["complete"])
         self.assertIn("100", result["status"])
+        summary = run("state", {})["coverage_summary"]
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["failure_count"], 100)
 
     def test_refresh_drops_detached_homepage_from_current_email_and_evidence(self):
         self.pages.update({

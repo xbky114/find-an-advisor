@@ -18,7 +18,7 @@ python -m advisor serve --port 8765
 保存时会拒绝 `password`、`token`、`api_key` 等常见凭据字段，包括嵌套对象。读取旧档案会隐藏这些字段。原始数据库仍可能含有旧值，且程序无法识别自由文本中的所有凭据。
 
 - `context` 返回 `{profile,preferences,interests}` 的当前值，省略历史和大型名单。首次 profile 为 `{}`。先读此命令，已有资料只需补充。
-- `state` 返回 `{profile,preferences,interests,experiences,teachers,coverage,materials,drafts,contacts,notes}`，除 profile 外均为数组。
+- `state` 返回 `{profile,preferences,interests,experiences,teachers,coverage,coverage_summary,materials,drafts,contacts,notes}`。profile 和 coverage_summary 为对象，其余为数组。coverage_summary 提供所有院系的覆盖状态、是否完成和失败总数。
 - 下表中 `*.update` 直接接收字段，返回保存后的整条记录。除单例 profile 外，新增省略 id，修改传已保存的字符串 id。未提及字段保留，数组整体替换。由系统维护 `updated_at` 和历史，不回传这些字段来覆盖。未知信息留空。每次保存独立生效，不会启动其他任务。
 
 | 操作 | 字段与示例 |

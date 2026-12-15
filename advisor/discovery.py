@@ -9,6 +9,7 @@ import soupsieve
 from bs4 import BeautifulSoup
 
 from .core import connect, delete_record, get_record, list_records, put_record
+from .coverage import FAILURE_LIMIT, coverage_summary
 from .faculty import Reader, fields, full_text, homepages, roster
 
 
@@ -356,8 +357,8 @@ def crawl_unit(db, reader, data, unit):
         gaps.append("未取得教师名单")
     if expected is not None and len(profiles) != expected:
         gaps.append(f"目录应有 {expected} 人，实际识别 {len(profiles)} 人")
-    if len(failures) >= 100:
-        gaps.append("仍有至少一百个访问失败项")
+    if len(failures) >= FAILURE_LIMIT:
+        gaps.append(f"仍有至少 {FAILURE_LIMIT} 个访问失败项")
     if gaps:
         status = "未完成"
     elif expected is None:
@@ -374,11 +375,7 @@ def crawl_unit(db, reader, data, unit):
 
 
 def summary(reports):
-    failures = sum(len(r.get("failures", [])) for r in reports)
-    complete = bool(reports) and failures < 100 and all(r.get("complete") for r in reports)
-    status = "已核对目录" if complete else "未完成或目录总数待核实"
-    return dict(coverage=reports, failure_count=failures, complete=complete,
-                status=f"{status}，合计 {failures} 个访问失败项")
+    return dict(coverage=reports, **coverage_summary(reports))
 
 
 def handle(action, data):

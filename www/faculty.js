@@ -44,16 +44,15 @@ function results() {
 export function faculty() {
   const teachers = state.teachers
   const reports = state.coverage
-  const failures = reports.reduce((total,r) => total+(r.failures?.length || 0),0)
+  const {failure_count:failures,complete} = state.coverage_summary
   const pending = reports.reduce((total,r) => total+(r.pending || 0),0)
-  const incomplete = reports.some(r => !r.complete) || failures >= 100
   const filters = {hit:'命中',all:'全部',miss:'未命中',unknown:'信息不足'}
   if (counts('archived')) filters.archived = '历史'
   return html`${heading('导师名单','按院系浏览，点击姓名查看匹配依据和访问记录。',[
       button('添加导师','editTeacher','','primary','plus'), reports.length ? button('覆盖报告','reports') : '', reports.length ? button('重新匹配','rematch','','','refresh') : '',
     ])}
     ${reports.length ? html`<div class="row">
-      ${badge(incomplete ? '未完成或总数待核实' : '目录人数已核对',incomplete ? 'warn' : '')}
+      ${badge(complete ? '目录人数已核对' : '未完成或总数待核实',complete ? '' : 'warn')}
       <small>${reports.length} 个院系 · ${failures} 项访问失败 · ${pending} 人待语义复核</small></div>` : ''}
     ${teachers.length ? html`<section class="filters">
       <div class="row tabs">${Object.entries(filters).map(([key,text]) =>
