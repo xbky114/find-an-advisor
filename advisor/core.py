@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from datetime import date, datetime, timezone
 from importlib import import_module
 from pathlib import Path
 from uuid import uuid4
@@ -53,6 +54,143 @@ def delete_record(db, kind, id):
     db.execute("DELETE FROM records WHERE kind=? AND id=?", (kind, id))
 
 
+def _save(db, kind, data, required=(), *, history=False):
+    previous = {}
+    if data.get("id"):
+        previous = _require(db, kind, data["id"])
+    record = {**previous, **data}
+    record["updated_at"] = datetime.now(timezone.utc).isoformat()
+    for key in required:
+        if not isinstance(record.get(key), str) or not record[key].strip():
+            raise ValueError(f"{key} 不能为空")
+    if history:
+        old = previous.pop("history", [])
+        record["history"] = old + ([previous] if previous else [])
+    return put_record(db, kind, record)
+
+
+def _require(db, kind, id):
+    if isinstance(id, str) and (record := get_record(db, kind, id)):
+        return record
+    raise ValueError(f"找不到 {kind} 记录，请从 state 获取有效 id")
+
+
+def _preference(db, data):
+    old = _require(db, "preferences", data["id"]) if data.get("id") else {}
+    origin = data.get("origin", old.get("origin", "direct"))
+    strength = data.get("strength", old.get("strength", "undecided"))
+    if origin not in ("direct", "scenario", "experience", "simulation", "inference"):
+        raise ValueError("请说明偏好依据 origin")
+    if strength not in ("must", "avoid", "prefer", "undecided"):
+        raise ValueError("请检查偏好类型 strength")
+    confirmed = data.get("confirmed", old.get("confirmed", origin == "direct"))
+    if origin != "direct" and "confirmed" not in data and set(data) - {"id"}:
+        confirmed = False
+    if not isinstance(confirmed, bool):
+        raise ValueError("confirmed 须为布尔值")
+    changes = dict(data, strength=strength, origin=origin, confirmed=confirmed)
+    return _save(db, "preferences", changes, ("dimension",), history=True)
+
+
+def _contact(db, data):
+    fields = {k: v for k, v in data.items() if k != "replies"}
+    if fields.get("teacher_id"):
+        teacher = _require(db, "teachers", fields["teacher_id"])
+        for key in ("name", "email", "school", "department"):
+            fields.setdefault(key, teacher.get(key, ""))
+    if not fields.get("id"):
+        fields.setdefault("status", "contacted")
+    return _save(db, "contacts", fields, ("name",))
+
+
+def _reply(db, data):
+    sentiment = data.get("sentiment", "unclear")
+    if sentiment not in ("positive", "unclear", "negative"):
+        raise ValueError("回复类型须为 positive、unclear 或 negative")
+    if not isinstance(data.get("text"), str) or not data["text"].strip():
+        raise ValueError("请保留回复原文 text")
+    if data.get("contact_id"):
+        contact = _require(db, "contacts", data["contact_id"])
+    else:
+        contact = _contact(db, {k: data[k] for k in ("teacher_id", "name", "email") if k in data})
+    reply = {
+        "sentiment": sentiment, "text": data["text"],
+        "source": data.get("source") or "学生提供", "date": data.get("date") or date.today().isoformat(),
+    }
+    changes = {"id": contact["id"], "replies": [*contact.get("replies", []), reply]}
+    if sentiment == "positive":
+        changes["status"] = "following"
+    return _save(db, "contacts", changes)
+
+
+def _note(db, data):
+    old = _require(db, "notes", data["id"]) if data.get("id") else {}
+    _require(db, "contacts", data.get("contact_id", old.get("contact_id")))
+    fields = {"date": old.get("date") or date.today().isoformat(), **data}
+    if fields.get("kind", old.get("kind")) not in ("fact", "intention", "promise", "inference"):
+        raise ValueError("请区分事实、意向、承诺和推断")
+    if not isinstance(fields.get("conflict", False), bool):
+        raise ValueError("conflict 须为布尔值")
+    return _save(db, "notes", fields, ("dimension", "source", "text", "date"), history=True)
+
+
+def _strings(values, name):
+    if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
+        raise ValueError(f"{name} 须为非空字符串组成的数组")
+    return list(dict.fromkeys(values))
+
+
+def _compare(db, profile, data):
+    contacts = list_records(db, "contacts")
+    if "contact_ids" in data:
+        ids = _strings(data["contact_ids"], "contact_ids")
+        contacts = [_require(db, "contacts", key) for key in ids]
+    selected = {c["id"] for c in contacts}
+    notes = [n for n in list_records(db, "notes") if n["contact_id"] in selected]
+    preferences = [p for p in list_records(db, "preferences") if p["confirmed"]]
+    dimensions = data.get("dimensions", profile.get("compare_dimensions")) or [
+        r["dimension"] for r in preferences + notes
+    ]
+    rows = []
+    for dimension in _strings(dimensions, "dimensions"):
+        cells = []
+        for contact in contacts:
+            items = [n for n in notes if n["contact_id"] == contact["id"] and n["dimension"] == dimension]
+            cells.append({
+                "contact_id": contact["id"], "notes": items, "unknown": not items,
+                "conflict": any(n.get("conflict") for n in items),
+                "needs_review": len({n["text"].strip() for n in items}) > 1,
+            })
+        rows.append({
+            "dimension": dimension, "cells": cells,
+            "preferences": [p for p in preferences if p["dimension"] == dimension],
+        })
+    return {"contacts": contacts, "rows": rows}
+
+
+def _interview(db, data):
+    contact = _require(db, "contacts", data.get("contact_id"))
+    query = {"contact_ids": [contact["id"]]}
+    if "dimensions" in data:
+        query["dimensions"] = data["dimensions"]
+    items = []
+    for row in _compare(db, {}, query)["rows"]:
+        cell = row["cells"][0]
+        if cell["conflict"] or cell["needs_review"]:
+            reason = "核实冲突"
+        elif cell["unknown"]:
+            reason = "尚未了解"
+        elif not any(n["kind"] in ("fact", "promise") for n in cell["notes"]):
+            reason = "核实意向或推断"
+        else:
+            continue
+        items.append({
+            "dimension": row["dimension"], "reason": reason,
+            "preferences": row["preferences"], "notes": cell["notes"],
+        })
+    return {"contact": contact, "items": items}
+
+
 def run(action: str, data: dict) -> dict:
     if not isinstance(action, str) or not isinstance(data, dict):
         raise ValueError("action 须为字符串，data 须为对象")
@@ -61,11 +199,43 @@ def run(action: str, data: dict) -> dict:
         return import_module("." + module, __package__).handle(action, data)
 
     with closing(connect()) as db, db:
-        db.execute("BEGIN" if action == "state" else "BEGIN IMMEDIATE")
+        db.execute("BEGIN" if action in {"context", "state", "compare", "interview.prepare"} else "BEGIN IMMEDIATE")
         profile = get_record(db, "profile", "me") or {}
         if action == "state":
             return {"profile": profile, **{key: list_records(db, key) for key in COLLECTIONS}}
+        if action == "context":
+            result = {"profile": profile}
+            for kind in ("preferences", "interests"):
+                result[kind] = list_records(db, kind)
+                for row in result[kind]:
+                    row.pop("history", None)
+            return result
         if action == "profile.update":
-            return put_record(db, "profile", {**profile, **data, "id": "me"})
+            if "compare_dimensions" in data:
+                _strings(data["compare_dimensions"], "compare_dimensions")
+            projects = data.get("projects", [])
+            if not isinstance(projects, list) or not all(isinstance(p, dict) for p in projects):
+                raise ValueError("projects 须为项目对象数组")
+            return put_record(db, "profile", {
+                **profile, **data, "id": "me", "updated_at": datetime.now(timezone.utc).isoformat()
+            })
+        if action == "preference.update":
+            return _preference(db, data)
+        if action == "interest.update":
+            return _save(db, "interests", data, ("direction",))
+        if action == "experience.update":
+            if data.get("interest_id"):
+                _require(db, "interests", data["interest_id"])
+            return _save(db, "experiences", data, ("direction",))
+        if action == "contact.update":
+            return _contact(db, data)
+        if action == "contact.reply":
+            return _reply(db, data)
+        if action == "note.update":
+            return _note(db, data)
+        if action == "compare":
+            return _compare(db, profile, data)
+        if action == "interview.prepare":
+            return _interview(db, data)
         raise ValueError(f"不支持的操作 {action}")
 
