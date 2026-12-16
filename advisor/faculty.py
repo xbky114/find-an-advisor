@@ -67,14 +67,23 @@ def fetch(session, url, wait_for=None):
     raise ValueError("超过重定向上限")
 
 
+def resolved_link(base, href):
+    """Keep unsupported schemes for the reader's failure report, never credentials."""
+    try:
+        url = urljoin(base, href)
+        parsed = urlsplit(url)
+        if parsed.username is None and "\\" not in url:
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
 def link(base, a):
     href = a.get("href", "").strip()
     if href.lower().startswith(("#", "mailto:", "javascript:", "tel:")) or not href:
         return ""
-    try:
-        return urldefrag(urljoin(base, href)).url
-    except ValueError:
-        return ""
+    return urldefrag(resolved_link(base, href)).url
 
 
 class Reader:
@@ -124,12 +133,27 @@ def roster(unit, visit):
             continue
         pages[url] = []
         before = len(queue)
-        for a in soup.select(unit.get("profile_selector", "a.teacher, .teacher a, a.profile, .faculty a")):
-            if dest := link(base, a):
-                profiles[dest] = a.get_text(" ", strip=True)
+        selector = unit.get("profile_selector", "a.teacher, .teacher a, a.profile, .faculty a")
+        directory_rows = {}
+        for a in soup.select(selector):
+            name = a.get_text(" ", strip=True)
+            dest = link(base, a)
+            href = a.get("href", "").strip()
+            if dest and dest not in {url, base}:
+                profiles[dest, ""] = name, None
                 pages[url].append(dest)
+            elif name and (not a.has_attr("href") or dest or (href.startswith("#") and len(href) > 1)):
+                # Scope evidence to this teacher's own row, never the whole listing.
+                row = a
+                parent = a.find_parent(["li", "tr", "article", "p", "div"])
+                if parent and len(parent.select(selector)) == 1:
+                    row = parent
+                fragment = href.partition("#")[2] or a.get("id") or row.get("id")
+                directory_rows[name] = directory_rows.get(name, 0) + 1
+                member = "#" + fragment if fragment else f"{name}:{directory_rows[name]}"
+                profiles[url, member] = name, row
             else:
-                gaps.append(f"未解析的教师链接 {a.get_text(strip=True)} · {url}")
+                gaps.append(f"未解析的教师链接 {name} · {url}")
         links = [a for a in soup.select("a, button")
                  if re.fullmatch(r"下一页|下页|Next|[>›»]|加载更多", a.get_text(strip=True), re.I)
                  or "next" in a.get("rel", [])]
@@ -143,16 +167,18 @@ def roster(unit, visit):
                 queue.append(dest)
             elif not a.get("aria-current"):
                 gaps.append("待检查动态分类或分页 " + url)
-        if not pages[url] and len(queue) == before:
+        if not pages[url] and not directory_rows and len(queue) == before:
             gaps.append("目录未解析到教师或分支 " + url)
     return profiles, pages, gaps
 
 
 PERSONAL = re.compile(r"个人(?:主[页頁]|网[站页]|站点)|主页|home\s*page|(?:personal|academic) site|website", re.I)
-OTHER = re.compile(r"新闻|报道|公告|招生|招收|招聘|申请|实验室|课题组|团队|论文|学院|学校|系主页|大学主页|"
-                   r"\b(?:news|lab(?:oratory)?|group|team|publications?|papers?|admissions?|apply|recruitment)\b", re.I)
+OTHER = re.compile(r"新闻|报道|公告|招生|招收|招聘|招募|申请|实习|实验室|课题组|团队|论文|"
+                   r"(?:学院|学校|系|大学)\s*(?:主页|首页|官网|网站)|"
+                   r"\b(?:news|lab(?:oratory)?|group|team|publications?|papers?|admissions?|apply|"
+                   r"recruit(?:ment|ing)?|intern(?:ship)?s?|open positions|jobs?)\b", re.I)
 NONPERSONAL_URL = re.compile(r"(?:^|[/_.-])(?:news|labs?|group|team|papers?|publications?|admissions?|apply|"
-                             r"recruit(?:ment)?|jobs?|zhaosheng|招生|新闻|论文)(?:$|[/_.-])", re.I)
+                             r"recruit(?:ment|ing)?|intern(?:ship)?s?|jobs?|zhaosheng|招生|实习|新闻|论文)(?:$|[/_.-])", re.I)
 
 
 def homepages(unit, soup, base):
@@ -163,11 +189,7 @@ def homepages(unit, soup, base):
     def add(dest, label):
         if not dest or dest == base or dest in urls or OTHER.search(label):
             return
-        try:
-            path = urlsplit(dest).path
-        except ValueError:
-            return
-        if not NONPERSONAL_URL.search(path):
+        if not NONPERSONAL_URL.search(urlsplit(dest).path):
             urls.append(dest)
 
     def prefix_for(node):
@@ -194,7 +216,7 @@ def homepages(unit, soup, base):
         context = prefix_for(node) + str(node)
         for match in re.finditer(r"(?P<label>[^\n。；]{0,24})\s*[:：]?\s*(?P<url>https?://[^\s<>，。；]+)", context, re.I):
             if PERSONAL.search(match["label"]):
-                add(match["url"].rstrip(".,;)"), match["label"])
+                add(resolved_link(base, match["url"].rstrip(".,;)")), match["label"])
     return urls
 
 
@@ -204,9 +226,8 @@ BLOCKS = set("address article aside blockquote br dd div dl dt header hr li main
 HEADINGS = {"h" + str(i): "#" * i + " " for i in range(1, 7)}
 
 
-def full_text(soup, base=""):
+def full_text(soup, base):
     """Keep quotes intact across inline markup. Bind links to the same block."""
-    base = base or getattr(soup, "page_base", "") or ""
     ignored = {id(tag) for tag in soup.select(CHROME + ", script, style, template, noscript, head")}
     lines, words, links = [], [], []
 
@@ -234,13 +255,8 @@ def full_text(soup, base=""):
             href = node.get("href", "").strip()
             if href.lower().startswith("mailto:"):
                 links.append(href.split("?", 1)[0])
-            elif href and not href.lower().startswith(("javascript:", "data:", "tel:")):
-                try:
-                    dest = urljoin(base, href)
-                except ValueError:
-                    pass  # A broken link must not discard the rest of the page.
-                else:
-                    links.append(f"[{node.get_text(strip=True)}]({dest})")
+            elif href and (dest := resolved_link(base, href)).startswith(("http://", "https://")):
+                links.append(f"[{node.get_text(strip=True)}]({dest})")
         for child in node.children:
             visit(child)
         if block:
@@ -248,7 +264,25 @@ def full_text(soup, base=""):
 
     visit(soup)
     flush()
-    return "\n".join(lines)
+    # Printed credentialed URLs must not become quotable evidence either.
+    return re.sub(r"https?://[^\s/?#<>]*@[^\s<>，。；]*", "", "\n".join(lines), flags=re.I)
+
+
+EMAIL = re.compile(r"[\w.%+'-]+@[\w.-]+\.[a-z]{2,}", re.ASCII | re.I)
+
+
+def contact_email(documents):
+    for document in documents.values():  # Prefer the official profile over a confirmed external site.
+        visible = []
+        for line in document.splitlines():
+            if re.match(r"^\[.*?\]\(", line):
+                continue
+            if line.lower().startswith("mailto:") and EMAIL.fullmatch(line[7:]):
+                return line[7:]
+            visible.append(re.sub(r"https?://[^\s<>，。；]+", "", line, flags=re.I))
+        if match := EMAIL.search("\n".join(visible)):
+            return match[0]
+    return ""
 
 
 def fields(documents):
@@ -273,11 +307,14 @@ def fields(documents):
                 section = True
             elif re.match(r"^(?:上一篇|下一篇|页脚|版权所有|研究方向|荣誉|获奖|研究项目|联系方式|教育经历|联系邮箱|教学|专利|awards|projects|contact)", line, re.I):
                 section = False
+            if re.search(r"招生|招收|招募|招聘|申请截止|报名截止|实习机会|名额|"
+                         r"\b(?:admissions?|application deadline|internship opportunities|open positions)\b", line, re.I):
+                section = False
             if section and len(line) >= 4 and line not in papers:
                 papers.append(line)
     return dict(
         papers=papers,
-        email=read(r"([\w.+-]+@[\w.-]+\.[a-z]{2,})"),
+        email=contact_email(documents),
         research=read(r"(?:研究方向|研究领域|学术兴趣|research interests?)\s*[:：]?\s*([^\n]+)"),
         title=read(r"(副教授|教授|讲师|副研究员|研究员|助理教授|Professor|Lecturer)"),
     )

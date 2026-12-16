@@ -113,6 +113,53 @@ class Discovery(unittest.TestCase):
                 run("discovery.review", {"reviews": [{**decision, **fields}]})
         self.assertEqual(run("discovery.read", {"pending": True})["total"], 1)
 
+    def test_d05_new_target_cannot_clear_an_already_confirmed_homepage(self):
+        profile, home = self.url + "/li", self.url + "/home"
+        self.unit.update(snapshots={
+            self.unit["url"]: '<a class="teacher" href="/li">李艺</a>',
+            profile: '<p>研究方向：神经形态芯片</p><a href="/home">个人主页</a>',
+            home: "<p>李艺 li@example.edu</p>",
+        })
+        run("discovery.import", self.plan)
+        teacher, = run("state", {})["teachers"]
+        decision = dict(id=teacher["id"], direction="类脑计算", homepage=home, match="hit",
+                        research="神经形态芯片", research_source=profile, research_quote="神经形态芯片",
+                        source=profile, quote="神经形态芯片", reason="仿生硬件")
+        run("discovery.review", {"reviews": [decision]})
+        run("discovery.rematch", {"directions": ["光学"]})
+        second = dict(id=teacher["id"], direction="光学", match="unknown", reason="未说明光学用途")
+        with self.assertRaises(ValueError):
+            run("discovery.review", {"reviews": [dict(second, homepage="")]})
+        run("discovery.review", {"reviews": [second]})
+        confirmed, = run("state", {})["teachers"]
+        self.assertEqual((confirmed["homepage"], confirmed["email"]), (home, "li@example.edu"))
+        run("discovery.review", {"reviews": [dict(decision, homepage="")]})
+        corrected, = run("state", {})["teachers"]
+        self.assertEqual((corrected["homepage"], corrected["email"]), (profile, ""))
+
+    def test_d04_summary_can_be_cleared_only_if_all_reviews_end_unknown(self):
+        profile = self.url + "/li"
+        self.unit.update(snapshots={
+            self.unit["url"]: '<a class="teacher" href="/li">李艺</a>',
+            profile: '<p>神经形态芯片与电路</p>',
+        })
+        run("discovery.import", dict(self.plan, directions=["类脑计算", "电路"]))
+        teacher, = run("state", {})["teachers"]
+        decision = dict(id=teacher["id"], direction="类脑计算", match="hit", reason="仿生电路",
+                        source=profile, quote="神经形态芯片与电路")
+        run("discovery.review", {"reviews": [
+            dict(decision, research="神经形态电路", research_source=profile, research_quote=decision["quote"]),
+            dict(decision, direction="电路")]})
+        clear = dict(id=teacher["id"], direction="类脑计算", research="", match="unknown",
+                     reason="条目归属不明确")
+        with self.assertRaises(ValueError):
+            run("discovery.review", {"reviews": [clear]})
+        unchanged, = run("state", {})["teachers"]
+        self.assertEqual((unchanged["research"], unchanged["directions"]), ("神经形态电路", ["类脑计算", "电路"]))
+        run("discovery.review", {"reviews": [clear, dict(clear, direction="电路")]})
+        cleared, = run("state", {})["teachers"]
+        self.assertEqual((cleared["research"], cleared["match"]), ("", "unknown"))
+
     def test_d05_reuse_teacher_summary_and_sources_across_targets_and_unchanged_recrawl(self):
         profile = self.url + "/a"
         self.pages.update({
@@ -185,6 +232,55 @@ class Discovery(unittest.TestCase):
         self.assertFalse(failed["homepages"] or failed["email"])
         self.assertEqual(failed["pending"], ["类脑计算"])
 
+    def test_d06_directory_rows_keep_individual_sources_and_identity(self):
+        directory = self.unit["url"]
+        self.unit.update(expected=4, profile_selector=".teacher")
+        rows = [
+            '<li><a class="teacher" href="/faculty#wang">王明</a> 教授 wang@example.edu</li>',
+            '<li><a class="teacher" href="/faculty#li">李晓</a> 研究方向：光学</li>',
+            '<li><a class="teacher" href="#other">王明</a> 讲师 other@example.edu</li>',
+            '<li><span class="teacher">吴宁</span></li>',
+        ]
+        self.pages["/faculty"] = "<ul>" + "".join(rows) + "</ul>"
+        report, = run("discovery.crawl", self.plan)["coverage"]
+        self.assertEqual(self.seen, ["/faculty"])
+        self.assertEqual((report["total"], report["profiles_ok"], report["complete"]), (4, 0, True))
+        first, li, other, wu = run("discovery.read", {})["items"]
+        self.assertEqual((first["email"], li["email"], other["email"], wu["email"]),
+                         ("wang@example.edu", "", "other@example.edu", ""))
+        self.assertEqual((first["title"], other["title"]), ("教授", "讲师"))
+        self.assertIn("光学", li["sources"][directory])
+        self.assertNotIn("光学", first["sources"][directory])
+        for row in (first, li, other, wu):
+            self.assertTrue(row["directory_only"])
+            self.assertEqual(row["original"]["url"], directory)
+            self.assertEqual(row["directory_url"], directory)
+            self.assertFalse(row["url"] or row["homepage"] or row["homepage_candidates"])
+            self.assertEqual([v["kind"] for v in row["visits"]], ["directory"])
+        run("discovery.update", {"id": other["id"], "email": "edited@example.edu", "favorite": True})
+        self.pages["/faculty"] = "<ul>" + "".join(reversed(rows)) + "</ul>"
+        run("discovery.crawl", dict(self.plan, refresh=True))
+        restored = run("discovery.update", {"id": other["id"], "reset": ["email"]})
+        self.assertTrue(restored["favorite"])
+        self.assertEqual((restored["email"], restored["url"], restored["directory_url"]),
+                         ("other@example.edu", "", directory))
+        self.assertEqual(run("discovery.read", {})["total"], 4)
+
+    def test_d06_profile_counts_exclude_named_rows_but_keep_broken_link_gaps(self):
+        self.unit.update(expected=3, snapshots={
+            self.unit["url"]: '<a class="teacher">周琴</a><a class="teacher">周琴</a>'
+                              '<a class="teacher" href="/xu">许同</a>'
+                              '<a class="teacher" href="javascript:open()">待核实</a>',
+            self.url + "/xu": '<h1>许同</h1>',
+        })
+        report, = run("discovery.import", self.plan)["coverage"]
+        self.assertEqual((report["total"], report["profiles"], report["profiles_ok"]), (3, 1, 1))
+        self.assertFalse(report["complete"])
+        self.assertIn("待核实", str(report["gaps"]))
+        first, second, xu = run("discovery.read", {})["items"]
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(xu["homepage"], self.url + "/xu")
+
     def test_d06_directory_only_source_is_not_a_homepage(self):
         run("discovery.add", {"name": "陈", "url": self.unit["url"]})
         [teacher] = run("state", {})["teachers"]
@@ -222,6 +318,32 @@ class Discovery(unittest.TestCase):
         self.assertEqual((restored["email"], restored["research"]), ("new@example.edu", "神经形态处理器"))
         self.assertEqual(restored["manual"], {"note": "待复查"})
         self.assertTrue(restored["favorite"])
+
+    def test_d08_reopened_legacy_edits_keep_later_topics_and_reviewed_evidence(self):
+        profile = self.url + "/li"
+        raw = "整行履历和导航，研究方向 CV"
+        self.unit.update(snapshots={
+            self.unit["url"]: '<a class="teacher" href="/li">李艺</a>',
+            profile: f"<p>AI 与 ML</p><p>{raw}</p>",
+        })
+        run("discovery.import", dict(self.plan, directions=["AI", "ML", "CV"]))
+        old, = run("state", {})["teachers"]
+        # A pre-upgrade workspace had one edited target, then two new targets.
+        del old["legacy_manual"], old["curated"]
+        edits = dict(directions=["AI 理论"], evidence=["人工智能基础"])
+        reviewed = f"ML · 机器学习 · ML · {profile}"
+        old.update(manual=edits, manual_targets={"directions": ["AI"], "evidence": ["AI"]},
+                   directions=["AI 理论", "ML", "CV"], evidence=["人工智能基础", reviewed, f"CV · {raw} · {profile}"],
+                   reviews={"ML": dict(match="hit", reason="机器学习", quote="ML", source=profile)})
+        old["automatic"]["evidence"] = [reviewed, f"CV · {raw} · {profile}"]
+        with closing(connect()) as db, db:
+            put_record(db, "teachers", old)
+        for item in (run("state", {})["teachers"][0], run("discovery.update", {"id": old["id"], "favorite": True})):
+            self.assertEqual(item["directions"], ["AI 理论", "ML", "CV"])
+            self.assertEqual(item["legacy_manual"], edits)
+            self.assertEqual(item["evidence"][:2], ["人工智能基础", reviewed])
+            self.assertIn("CV", item["evidence"][2])
+            self.assertNotIn(raw, str(item))
 
     def test_d08_legacy_uncertain_edits_survive_refresh_and_rematch_without_false_attribution(self):
         profile = self.url + "/a"

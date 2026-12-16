@@ -39,9 +39,9 @@
 }
 ```
 
-- 每个学校和单位组合一项。可用 entries 数组追加目录，相同单位会合并已知入口。只给核实过的人数 expected，未知则省略。所有选择器都指向链接元素。默认识别常见教师类名、下一页和中英文个人主页标签。异步目录加 wait_for，为动态教师介绍页或主页分别加 profile_wait_for、homepage_wait_for，值为真实数据出现后的 CSS 选择器。
+- 每个学校和单位组合一项。可用 entries 数组追加目录，相同单位会合并已知入口。只给核实过的人数 expected，未知则省略。选择器指向链接元素。只有集体目录时，profile_selector 可指向每位教师的姓名元素，directory_url 仅作目录来源。默认识别常见教师类名、下一页和中英文个人主页标签。异步目录加 wait_for，为动态教师介绍页或主页分别加 profile_wait_for、homepage_wait_for，值为真实数据出现后的 CSS 选择器。
 - 默认逐页间隔 1 秒，环境变量 FAA_DELAY 可延长。临时错误自动退避重试，成功网页逐页保存。中断后重跑原计划可接续，不重复抓取成功页。页面已变更或错误页伪装成功时加顶层 `"refresh":true` 重新核实。历史教师未再次出现会保留为 archived，排除在本次计数外。仅在核实这些人确实已移出后，才对该单位给 confirmed_removed=true。
-- 每轮核对 coverage 的 entries、pages、total、expected、profiles_ok、homepages、homepages_ok、homepages_confirmed、failures、gaps。比对各分类人数、末页、独立中心和教师页里的所有个人网址。发现遗漏就补入口、调整选择器、查其他官方入口并重跑。处理验证码、失效页时遵守站点要求，保留失败原因。
+- 每轮核对 coverage 的 entries、pages、total、expected、profiles、profiles_ok、homepages、homepages_ok、homepages_confirmed、failures、gaps。比对各分类人数、末页、独立中心和教师页里的所有个人网址。发现遗漏就补入口、调整选择器、查其他官方入口并重跑。处理验证码、失效页时遵守站点要求，保留失败原因。
 - 对只有点击、滚动、切换标签才加载的网页，用浏览器逐类展开到最后，核实人数及首末姓名。可将取得的公开 DOM 片段汇入单位的 snapshots 对象，键为实际绝对网址，值为网页 HTML。相同网址的各批内容合并，保留原始或渲染后的 HTML、标题层级、段落、论文条目、链接归属和侧栏主页入口，去掉已遍历完的交互控件。禁止把整页压成一行再包装为 HTML。对确已核实的替代入口，使用新网址并保存核实依据。用 `python -m advisor discovery.import plan.json` 离线导入，缺少的页会记为缺口。再用 discovery.crawl 复用缓存补抓缺页。保留无法解析的范围，不猜补身份、邮箱或网页内容。
 
 ## 逐人逐方向复核
@@ -103,6 +103,6 @@ complete 只表示已核对目录。整院、整类、整页缺失，有链接�
 ## 按需导出兼容 Excel
 
 1. 只有学生需要兼容工作簿时才运行 `python -m advisor materials.skill`，输入 `{"kind":"crawl"}`。说明返回的 notice，打开 entry。仅用 crawl-mentors-to-xlsx 的生成与校验能力。导表契约对域名、邮箱、论文或职称的约束只适用于工作簿，不能改变采集范围、方向判断或面板记录。
-2. 重新读 `state.teachers`，按学生要求的范围选择当前有效记录。按返回 root 中的 `references/import-contract.md`、`assets/candidates.example.json` 准备 UTF-8 candidates.json，保留所有键。缺失的可选文字用空串，列表用空数组。用整理后生效的 research 填 research_direction，缺失时留空。将面板最新有效的 **homepage** 原样填入 **profile_url**，含回退到教师详情页的情况。只有目录时留空。source_url 填原院系详情页或确切目录来源。sources 覆盖两列引用以及其他实际来源，每个网址一项。
+2. 重新读 `state.teachers`，按学生要求的范围选择当前有效记录。按返回 root 中的 `references/import-contract.md`、`assets/candidates.example.json` 准备 UTF-8 candidates.json，保留所有键。缺失的可选文字用空串，列表用空数组。用整理后生效的 research 填 research_direction，缺失时留空。将面板最新有效的 **homepage** 原样填入 **profile_url**，含回退到教师详情页的情况。只有目录时留空。source_url 取 original.url 保留原院系详情页或确切目录来源。仅从目录采集时，directory_url 与 original.url 一致，详情页字段 url 留空。sources 覆盖两列引用以及其他实际来源，每个网址一项。
 3. 只使用无凭据的绝对 HTTP(S) 地址，检查主机名、端口及异常字符，拒绝反斜杠、空白、控制字符和脚本地址。无法安全表示的链接不写入工作簿，注明问题。缺邮箱、重复邮箱等受限记录按契约列入 review，在面板保留所有记录。不得猜填或修改面板以通过校验。
 4. 在 root 中运行 `python scripts/build_professors_xlsx.py --input <绝对JSON路径> --output <绝对xlsx路径>`，再运行 `python scripts/validate_professors_xlsx.py <绝对xlsx路径>`。打开结果，核对 Professors 和 Needs Review 的人数、主页、原始来源与面板一致。生成器可能去掉末尾斜杠或普通片段，须确认仍指向同一页面。若规范化会改变目标，按契约放入待核实表并说明原链接。交付文件和未解决项，不自动上传或导入。
