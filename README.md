@@ -51,7 +51,7 @@ python install.py
 - **简历。** [cv-skill](references/materials.md#中英文简历) 使用 XeLaTeX 制作 1 至 2 页中英文简历，默认交付 PDF。可编辑的源文件保留在本机，需要时可向助手索取。制作和运行完整测试前先[检查编译环境](third_party/README.md#简历环境)。已有 DOCX 或 PDF 简历仍可直接登记为附件。
 - **套磁信。** 只写信时交付 TXT。需要群发时，按[模板定稿流程](references/mail.md)生成本批独立草稿。
 - **群发附件。** 在「材料与邮件」上传简历、成绩单等文件。编辑模板时为整批勾选一次，默认不附文件。已有草稿可勾选后点「统一设置附件」，一起替换或清空，并重新审核。
-- **浏览器。** 动态目录需要 Playwright。Windows 有 Edge 时可直接使用。其他环境运行 `python -m playwright install chromium`。网站限制、不可达页面和无法确定的总数都会影响覆盖情况，先看报告中的具体缺口。
+- **浏览器。** 动态目录需要 Playwright。Windows 有 Edge 时可直接使用。其他环境运行 `python -m playwright install chromium`。网站限制、不可达页面和无法确定的总数都会影响覆盖情况，可在面板的「导师名单 → 覆盖报告」查看具体缺口。
 - **发信。** 只导出可编辑的 `.eml` 无需邮箱。需要发信时按[邮件 MCP 配置与检查](references/mail-setup.md)操作，密码或授权码只在服务自己的本机管理页输入。已有账户的 Enable sending 灰色且未勾选时，先在 More 中暂停账户。用 `python -m advisor mail.check` 核对本地配置，从同一环境重启面板。默认不登录 SMTP，不读信、不发信。
 
 ## 工作目录
@@ -61,7 +61,6 @@ python install.py
 ```text
 申请/
 ├── advisor.sqlite3
-├── advisors_info/清华大学-类脑计算_20261216.html
 ├── CV/中文简历_20261216/            # input、work、output
 ├── PPT/类脑计算汇报_20261216/       # PPT Master 项目，成品在 exports
 ├── email_drafts/20261216/

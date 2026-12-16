@@ -65,7 +65,7 @@ class StudentJourney(unittest.TestCase):
         self.assertEqual([d["status"] for d in result["drafts"]], ["draft", "draft"])
         self.assertEqual(self.cli("state")["contacts"], [])
 
-    def test_t02_t03_spoken_background_skips_survey_then_exports_reviewed_faculty(self):
+    def test_t02_t03_d10_skip_survey_then_view_reviewed_faculty_in_panel(self):
         self.cli("profile.update", major="地理", skip_preferences=True, target_schools=["南城大学"])
         self.assertTrue(self.cli("context")["profile"]["skip_preferences"])
         cache = self.folder / "第三方"
@@ -74,7 +74,7 @@ class StudentJourney(unittest.TestCase):
         profile = listing + "/zhao"
         second = listing + "/lin"
         personal = "https://zhao.example.org/"
-        self.cli("discovery.import", directions=["古气候重建"], units=[{
+        unit = {
             "school": "南城大学", "department": "地学系", "url": listing, "expected": 2,
             "snapshots": {
                 listing: '<a class="teacher" href="/faculty/zhao">赵欣</a>'
@@ -84,7 +84,8 @@ class StudentJourney(unittest.TestCase):
                 personal: "<h1>赵欣 · 南城大学地学系</h1>",
                 second: "<p>利用冰芯记录重建古气温</p>",
             },
-        }])
+        }
+        self.cli("discovery.import", directions=["古气候重建"], units=[unit])
         pending = {t["name"]:t["id"] for t in self.cli("discovery.read", pending=True)["items"]}
         self.cli("discovery.review", reviews=[{
             "id": pending["赵欣"], "direction": "古气候重建", "match": "hit", "homepage": personal,
@@ -109,25 +110,24 @@ class StudentJourney(unittest.TestCase):
         self.assertEqual(roster["赵欣"]["match"], "hit")
         self.assertEqual(roster["赵欣"]["homepage"], personal)
         self.assertEqual(roster["林老师"]["homepage"], second)
-        self.assertFalse(cache.exists())
-
-        # Snapshot the same scoped, effective records as the panel.
-        result = self.cli("discovery.report", school="南城大学", title="古气候重建")
-        path = Path(result["path"])
-        self.assertEqual(path.parent, self.folder.resolve() / "advisors_info")
-        self.assertEqual((result["total"], result["hit"]), (2, 2))
-        html = path.read_text(encoding="utf-8")
-        for item in ("赵欣", "林老师", "树轮与降水变化", personal, profile, second):
-            self.assertIn(item, html)
-        self.assertNotIn("不接受每日坐班", html)
-        self.assertFalse(list(self.folder.rglob("*.xlsx")))
-        self.assertFalse(cache.exists())
-        self.assertEqual({t["name"]:t for t in panel("state")["teachers"]}, roster)
-        self.assertEqual(self.cli("state")["teachers"], current["teachers"])
+        self.assertEqual(roster["赵欣"]["research"], "树轮与降水变化")
+        self.assertIn("树轮记录揭示百年降水变化", roster["赵欣"]["citations"][profile])
         teachers = {t["name"]: t for t in current["teachers"]}
         for t in roster.values():
             self.assertTrue({"visits", "papers", "automatic", "homepage_candidates"}.isdisjoint(t))
             self.assertEqual(t["homepage"], teachers[t["name"]]["homepage"])
+
+        panel("discovery.update", id=pending["赵欣"], favorite=True)
+        self.cli("discovery.import", directions=["古气候重建"], units=[unit], refresh=True)
+        refreshed = panel("state")
+        self.assertEqual(refreshed["coverage"][0]["hit"], 2)
+        zhao = next(t for t in refreshed["teachers"] if t["name"] == "赵欣")
+        self.assertTrue(zhao["favorite"])
+        self.assertEqual(zhao["citations"], roster["赵欣"]["citations"])
+        self.assertFalse((self.folder / "advisors_info").exists())
+        self.assertFalse(list(self.folder.rglob("*.html")))
+        self.assertFalse(list(self.folder.rglob("*.xlsx")))
+        self.assertFalse(cache.exists())
 
     def test_t04_t05_resume_from_a_panel_edit_and_revisit_the_same_observations(self):
         self.cli("profile.update", major="统计")
