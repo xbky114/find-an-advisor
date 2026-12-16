@@ -33,7 +33,7 @@ def available(parent, stem, suffix=""):
             return path
 
 
-def project(area, name=None, *, create=True):
+def project(area, name=None, *, create=True, reserved=()):
     parent = directory(area)
     day = date.today().strftime("%Y%m%d")
     prefix = safe_name(name, area) if name else ""
@@ -45,7 +45,7 @@ def project(area, name=None, *, create=True):
             label = f"{prefix}_{i}_{day}" if prefix else f"{day}_{i}"
         path = parent / label
         if not create:
-            if not path.exists() and not path.is_symlink():
+            if path not in reserved and not path.exists() and not path.is_symlink():
                 return path
             continue
         try:

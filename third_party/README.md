@@ -6,7 +6,7 @@
 
 ## 简历环境
 
-仅使用简历流程时，安装 `pypdf` 和 `python-docx` 即可读取、校验附件。制作简历和运行材料测试还需要本机能执行 `xelatex --version`。可安装带 XeLaTeX 的 TeX Live 或 MiKTeX，确保 `fontspec`、`xeCJK` 和模板依赖可用。中文需要可用的中文字体，模板优先选用微软雅黑或 Noto Sans SC。
+仅使用简历流程时，安装 `pypdf` 和 `python-docx` 即可读取、校验附件。制作简历时，本机还要能执行 `xelatex --version`。可安装带 XeLaTeX 的 TeX Live 或 MiKTeX，确保 `fontspec`、`xeCJK` 和模板依赖可用。中文需要可用的中文字体，模板优先选用微软雅黑或 Noto Sans SC。
 
 在 PowerShell 中可离线解压并自检简历技能。以下命令会校验随附的源码包、返回完整资源根目录并运行上游四种模板的编译测试。
 

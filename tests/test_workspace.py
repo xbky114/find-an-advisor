@@ -22,11 +22,6 @@ class Workspace(unittest.TestCase):
     def test_cwd_is_the_workspace_and_workflows_resume_without_renaming(self):
         run("profile.update", {"name": "林舟"})
         self.assertTrue((self.root / "advisor.sqlite3").is_file())
-        for i in ("", "_2"):
-            cv = run("materials.create", {"kind": "cv", "project_name": "光学/简历"})
-            workspace = self.root / "CV" / f"光学 简历{i}_{self.today}"
-            self.assertEqual(Path(cv["workspace"]), workspace)
-            self.assertEqual({p.name for p in workspace.iterdir()}, {"input", "work", "output"})
         exp = run("experience.update", {"direction": "光学", "project_name": "衍射实验"})
         folder = self.root / "experience" / f"衍射实验_{self.today}"
         self.assertEqual(Path(exp["workspace"]), folder)

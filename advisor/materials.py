@@ -2,15 +2,13 @@
 import hashlib
 import os
 import re
-import subprocess
-import sys
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
 from . import cv, mail_files
-from .core import connect, get_record, put_record, delete_record
-from .workspace import available, directory, project
+from .core import connect, get_record, list_records, put_record, delete_record
+from .workspace import available, database_path, directory, project
 
 LETTER_TEMPLATE = Path(__file__).resolve().parents[1] / "references" / "email-template.md"
 BACKGROUND = "name school major grade gpa rank courses skills honors language".split()
@@ -64,66 +62,22 @@ def _student_matches(db, task):
             revision == task.get("skipped_projects_at"))
 
 
-def _run(root, script, *args):
-    return _invoke(script, root / "scripts" / script, *args)
-
-
-def _invoke(script, *args):
-    try:
-        process = subprocess.run(
-            [sys.executable, *args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=180, env={**os.environ, "PYTHONUTF8": "1"},
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError(f"{script} 超时，未交付") from exc
-    if process.returncode:
-        raise ValueError(f"{script} 失败，未交付。" + (process.stderr or process.stdout)[-1800:])
-    return process.stdout
-
-
 def _text(value, field):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"缺少 {field}")
     return value
 
 
-def _ppt(root, task, result):
+def _collect_ppt(task, result):
+    """Register the deck exported by PPT Master without rerunning its workflow."""
     workspace = Path(task["workspace"])
-    quick = ["--quick-generate"] if result.get("quick") or "slides" in result else []
-    flags = []
-    if "slides" in result:
-        slides = result["slides"]
-        if not isinstance(slides, list) or not slides:
-            raise ValueError("需要非空 SVG 页面列表")
-        project = workspace
-        for n, slide in enumerate(slides, 1):
-            dest = project / "svg_output" / f"{n:02d}_report.svg"
-            dest.write_text(_text(slide, "SVG"), encoding="utf-8")
-        flags = ["--no-notes", "--no-animations"]
-    else:
-        project = (workspace / _text(result.get("project", "."), "project")).resolve()
-        if not project.is_relative_to(workspace) or not (project / "svg_output").is_dir():
-            raise ValueError("需提供本次工作目录内的 PPT Master 项目")
-        if result.get("notes") is False:
-            flags.append("--no-notes")
-        if result.get("static"):
-            flags.append("--no-animations")
-    _run(root, "svg_quality_checker.py", project, *quick, "--canonical-authoring", "--stage", "final", "--json")
-    if "--no-notes" not in flags and (project / "notes" / "total.md").is_file():
-        _run(root, "total_md_split.py", project)
-    if not quick:
-        _run(root, "finalize_svg.py", project)
-    exports = project / "exports"
-    exports.mkdir(exist_ok=True)
-    path = available(exports, workspace.name, ".pptx")
-    # PPT Master expands OOXML under the export directory. Its deep staging
-    # paths can exceed Win32 MAX_PATH even with a short project name.
-    target = str(path)
-    if os.name == "nt" and not target.startswith("\\\\"):
-        target = "\\\\?\\" + target
-    _run(root, "svg_to_pptx.py", project, *quick, *flags, "-o", target)
-    return path, {}
+    path = workspace / _text(result.get("path"), "PPT Master 导出的 PPTX 路径 result.path")
+    if (workspace.parent != database_path().parent / "PPT" or not path.is_relative_to(workspace)
+            or ".." in path.parts or path.suffix.lower() != ".pptx"
+            or path.resolve() != path or not path.is_file()):
+        raise ValueError("请提供本次工作目录内由 PPT Master 导出的 PPTX 文件")
+    _validate_document(path.read_bytes(), ".pptx")
+    return path
 
 
 def _target(db, kind, teacher_id):
@@ -175,16 +129,18 @@ def letter_text(result, language):
     return {"subject": subject, "body": body, "primary_language": language}
 
 
-def _workspace(kind, data, info):
+def _workspace(db, kind, data):
     if kind == "letter":
         return project("email_drafts")
     if kind == "cv":
+        if data.get("language", "zh") not in ("zh", "en"):
+            raise ValueError("简历语言须为 zh 或 en")
         label = "英文简历" if data.get("language") == "en" else "中文简历"
         return project("CV", data.get("project_name") or label)
-    folder = project("PPT", data.get("project_name") or "科研汇报", create=False)
-    flags = ["--quick-generate"] if data.get("quick") else []
-    _run(Path(info["root"]), "project_manager.py", "init", folder.name, "--dir", folder.parent, *flags)
-    return folder
+    # PPT Master creates the project itself and requires a previously unused path.
+    reserved = {Path(t["workspace"]) for t in list_records(db, "material_tasks")
+                if t.get("kind") == "ppt" and t.get("workspace")}
+    return project("PPT", data.get("project_name") or "科研汇报", create=False, reserved=reserved)
 
 
 def _submission(db, data):
@@ -198,7 +154,7 @@ def _submission(db, data):
     if not isinstance(result, dict):
         raise ValueError("请提交本次撰写的 result")
     if not _student_matches(db, task):
-        raise ValueError("画像已更新，请基于最新事实重新制作")
+        raise ValueError("档案已更新，请核对最新资料后重新制作")
     if "teacher_id" in task:
         target = _target(db, task["kind"], task["teacher_id"])
         if target["teacher"] != task["teacher"]:
@@ -252,17 +208,20 @@ def _finish(db, data):
         if get_record(db, "mail_templates", task["id"]):
             raise ValueError("该任务已有邮件模板，请继续修改或定稿，不要重复提交材料")
         return _save_letter(db, task, result)
-    # Let other sessions work during the potentially slow CV and presentation render.
+    # Read completed files without holding the database write lock.
     db.commit()
-    root = Path(_writing_info(kind)["root"])
     if kind == "cv":
-        path, extra = cv.collect(root, task, result, _validate_document)
+        if Path(task["workspace"]).parent != database_path().parent / "CV":
+            raise ValueError("请核对简历任务的工作目录")
+        path, extra = cv.collect(Path(_writing_info(kind)["root"]), task, result, _validate_document)
+    elif kind == "ppt":
+        path, extra = _collect_ppt(task, result), {}
     else:
-        path, extra = _ppt(root, task, result)
+        raise ValueError("未知的材料类型")
     # Recheck under the write lock before publishing the file.
     db.execute("BEGIN IMMEDIATE")
     if _submission(db, data)[0] != task:
-        raise ValueError("任务已完成或画像已更新，请基于最新事实重新制作")
+        raise ValueError("任务已完成或档案已更新，请先核对最新记录")
     return _save(db, task, path, extra)
 
 
@@ -411,8 +370,6 @@ def handle(action, data):
             target["skipped_projects_at"] = revision
             skipped = f"按本次选择跳过 {len(pending)} 段待确认经历，档案状态不变。"
             info["notice"] = (info.get("notice", "") + " " + skipped).strip()
-        if kind == "ppt":
-            _run(Path(info["root"]), "attribution_guard.py")
         if kind == "letter":
             if language not in ("zh", "en", "bilingual"):
                 raise ValueError("套磁信语言须为 zh、en 或 bilingual")
@@ -424,9 +381,9 @@ def handle(action, data):
             target["attachment_ids"] = list(files)
             target["writer"] = info["writer"]
             target["writer_revision"] = info["writer_revision"]
-        workspace = _workspace(kind, data, info)
-        if kind == "cv":
-            info.update(cv.prepare(Path(info["root"]), workspace, student, language))
+        if kind == "ppt":
+            db.execute("BEGIN IMMEDIATE")
+        workspace = _workspace(db, kind, data)
         task = put_record(db, "material_tasks", {
             **target, "format": fmt,
             "sources": sources, "workspace": str(workspace),
