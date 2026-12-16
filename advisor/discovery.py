@@ -8,7 +8,7 @@ from uuid import uuid5, NAMESPACE_URL
 import soupsieve
 from bs4 import BeautifulSoup
 
-from .core import connect, delete_record, get_record, list_records, put_record
+from .core import connect, delete_record, get_record, list_records, put_record, teacher_counts
 from .coverage import FAILURE_LIMIT, coverage_summary
 from .faculty import Reader, fields, full_text, homepages, roster
 
@@ -35,6 +35,8 @@ def match(teacher, docs, criteria):
     for target in criteria["targets"]:
         review = teacher.get("reviews", {}).get(target)
         if review:
+            if not teacher.get("curated"):
+                pending.append(target)
             if review["match"] == "hit":
                 directions.append(target)
             uncertain |= review["match"] == "unknown"
@@ -44,28 +46,40 @@ def match(teacher, docs, criteria):
         pending.append(target)
         terms = [target, *SYNONYMS.get(target, []), *criteria["aliases"].get(target, [])]
         for url, text in docs.items():
-            line = next((line for line in text.splitlines()
-                         if any(term.casefold() in line.casefold() for term in terms)), None)
-            if line:
+            folded = text.casefold()
+            keyword = next((term for term in terms if term.casefold() in folded), None)
+            if keyword:
                 directions.append(target)
-                evidence[target] = f"{target} · {line} · {url}"
+                evidence[target] = f"{target} · {keyword} · {url}"
                 break
-    sufficient = (teacher["research"] not in ("", "暂无", "无", "待更新") or teacher["papers"])
+    sufficient = teacher.get("research_hint") or teacher["papers"]
     result = "hit" if directions else "unknown" if uncertain or (pending and not sufficient) else "miss"
     automatic = dict(match=result, directions=directions, evidence=list(evidence.values()))
     prior_targets = teacher.get("targets", [])
     teacher.update(automatic=automatic, pending=pending, targets=criteria["targets"])
     teacher.update(automatic)
-    teacher.update(teacher["manual"])
+    curated = teacher.get("curated", {})
+    teacher["research"] = curated.get("research", "")
+    personal = curated.get("homepage")
+    teacher["homepage"] = personal or teacher["original"]["homepage"]
+    teacher["homepages"] = [personal] if personal else []
+    # Other candidates can be labs or namesakes. Never borrow their contact details.
+    profile = teacher["original"]["url"]
+    trusted = {url: docs[url] for url in (profile, personal) if url in docs}
+    details = fields(trusted)
+    for key in ("title", "email", "papers"):
+        teacher[key] = details[key]
+    edits = {**teacher["legacy_manual"], **teacher["manual"]}
+    teacher.update(edits)
     if teacher["match"] != "hit":
         teacher["directions"] = []
         return
     # A list edited for previously considered topics must not hide later matches.
     for field, by_target in (("directions", {d: d for d in directions}), ("evidence", evidence)):
-        if field in teacher["manual"]:
+        if field in edits:
             scope = teacher.setdefault("manual_targets", {}).setdefault(field, prior_targets)
             additions = [item for target, item in by_target.items() if target not in scope]
-            teacher[field] = list(dict.fromkeys(teacher["manual"][field] + additions))
+            teacher[field] = list(dict.fromkeys(edits[field] + additions))
 
 
 def strings(value, field):
@@ -89,10 +103,14 @@ def add(db, data):
     if result not in ("hit", "miss", "unknown"):
         raise ValueError("无效匹配结果")
     original.update(match=result, directions=strings(data.get("directions", []), "directions"), evidence=[])
-    row = dict(original, source="manual", original=original, manual={}, favorite=False, archived=False,
+    row = dict(original, source="manual", original=original, manual={}, legacy_manual={}, favorite=False, archived=False,
                visits=[], collected_at=now(), automatic={}, papers=[], targets=[], pending=[], homepages=[])
-    if row["homepage"]:
-        row["homepages"] = [row["homepage"]]
+    return save_entered(db, row)
+
+
+def save_entered(db, row):
+    row["homepages"] = [row["homepage"]] if row["homepage"] else []
+    row["directory_only"] = bool(row["url"] and not row["homepage"])
     return put_record(db, "teachers", row)
 
 
@@ -101,10 +119,18 @@ def update(db, data):
     if not row:
         raise ValueError("教师不存在")
     entered = row.get("source") == "manual"
-    if data.get("reset"):
-        row["manual"] = {}
-        row.pop("manual_targets", None)
-        row.pop("note", None)
+    reset = data.get("reset", False)
+    if reset is not False:
+        editable = {*MANUAL_FIELDS, "directions", "evidence", "match"}
+        remove = editable if reset is True else set(strings(reset, "reset"))
+        if remove - editable:
+            raise ValueError("请指定可撤销的修改字段")
+        for key in remove:
+            row["manual"].pop(key, None)
+            row["legacy_manual"].pop(key, None)
+            row.get("manual_targets", {}).pop(key, None)
+        if "note" in remove:
+            row.pop("note", None)
     for key, value in data.items():
         if key in ("id", "reset"):
             continue
@@ -122,14 +148,15 @@ def update(db, data):
         elif key == "name" and not value.strip():
             raise ValueError("请填写导师姓名")
         if key == "match" or row.get(key) != value:
+            row["legacy_manual"].pop(key, None)
             row["manual"][key] = value
             if not entered and key in ("directions", "evidence"):
                 row.setdefault("manual_targets", {})[key] = row["targets"]
     row.update(row["original"])
     if entered:
+        row.update(row["legacy_manual"])
         row.update(row["manual"])
-        row["homepages"] = [row["homepage"]] if row["homepage"] else []
-        return put_record(db, "teachers", row)
+        return save_entered(db, row)
     report = get_record(db, "coverage", uid(row["school"], row["department"]))
     match(row, get_record(db, "documents", row["id"])["sources"], report)
     put_record(db, "teachers", row)
@@ -151,6 +178,38 @@ def read(db, data):
     return {"items": items, "total": len(rows)}
 
 
+def check_evidence(docs, source, quote, required):
+    if not isinstance(source, str) or not isinstance(quote, str):
+        raise ValueError("来源和引文须为文字")
+    if required or source or quote:
+        if not quote.strip() or quote not in docs.get(source, ""):
+            raise ValueError("引用须来自该教师已保存网页的原文")
+
+
+def curate(teacher, decision, docs):
+    curated = teacher.get("curated", {})
+    if "research" in decision:
+        research = decision["research"]
+        if not isinstance(research, str):
+            raise ValueError("研究方向摘要须为文字")
+        source, quote = decision.get("research_source", ""), decision.get("research_quote", "")
+        check_evidence(docs, source, quote, bool(research.strip()))
+        if curated.get("research") and decision["direction"] not in teacher.get("reviews", {}):
+            if research.strip() != curated["research"]:
+                raise ValueError("新增方向请复用现有研究摘要。如需更正，请重新复核原方向")
+        else:
+            curated.update(research=research.strip(), research_quote=quote, research_source=source, date=now())
+    if "research" not in curated or (not curated["research"] and decision["match"] != "unknown"):
+        raise ValueError("请一并整理 research 及原文依据，资料不足时明确留空并说明缺口")
+    if "homepage" in decision:
+        personal = decision["homepage"]
+        if not isinstance(personal, str) or (personal and (
+                personal not in teacher["homepage_candidates"] or not docs.get(personal, "").strip())):
+            raise ValueError("请从该教师已成功读取的候选网站中核实本人主页")
+        curated["homepage"] = personal
+    teacher["curated"] = curated
+
+
 def review(db, data):
     reports = {}
     decisions = data.get("reviews")
@@ -165,13 +224,10 @@ def review(db, data):
         source, quote = decision.get("source", ""), decision.get("quote", "")
         result = decision.get("match")
         reason = decision.get("reason", "")
-        if not all(isinstance(s, str) for s in (source, quote, reason)):
-            raise ValueError("来源、引文和理由须为文字")
-        if result not in ("hit", "miss", "unknown") or not reason.strip():
+        if result not in ("hit", "miss", "unknown") or not isinstance(reason, str) or not reason.strip():
             raise ValueError("请记录命中、未命中或信息不足及判断理由")
-        if result != "unknown" or source or quote:
-            if not quote.strip() or quote not in docs.get(source, ""):
-                raise ValueError("引用须来自该教师已保存网页的原文")
+        check_evidence(docs, source, quote, result != "unknown")
+        curate(teacher, decision, docs)
         teacher.setdefault("reviews", {})[direction] = dict(
             match=result, source=source, quote=quote, reason=decision["reason"], date=now())
         key = uid(teacher["school"], teacher["department"])
@@ -204,14 +260,7 @@ def directory_rows(db, report):
 
 
 def recount(db, report):
-    rows = directory_rows(db, report)
-    report["retained"] = sum(bool(t.get("archived")) for t in rows)
-    rows = [t for t in rows if not t.get("archived")]
-    for result in ("hit", "miss", "unknown"):
-        report[result] = sum(t["match"] == result for t in rows)
-    report["pending"] = sum(bool(t["pending"]) for t in rows)
-    report["missing"] = {key: sum(not t.get(key) for t in rows)
-                         for key in ("name", "title", "research", "email", "homepage")}
+    report.update(teacher_counts(directory_rows(db, report)))
     return put_record(db, "coverage", report)
 
 
@@ -300,6 +349,8 @@ def crawl_unit(db, reader, data, unit):
                 delete_record(db, "web_cache", page_id)
         visits[kind, url] = dict(kind=kind, url=url, ok=not error, error=error,
                                  date=saved["date"] if saved and not error else now())
+        if soup:
+            soup.page_base = base
         return soup, base
 
     profiles, pages, gaps = roster(dict(unit, entries=entries), visit)
@@ -325,23 +376,32 @@ def crawl_unit(db, reader, data, unit):
         homes = []
         if soup:
             docs[url] = full_text(soup)
-            homes = homepages(unit, soup, base)
+            homes = [h for h in homepages(unit, soup, base) if h != url and h not in pages]
         for home in homes:
             page, _ = visit("homepage", home, teacher_id)
             if page:
                 docs[home] = full_text(page)
         history = [visits["profile", url]] + [visits["homepage", home] for home in homes]
-        teacher = dict(identity, id=teacher_id, url=url, name=name, homepages=homes,
-                       homepage=next(iter(homes), ""), collected_at=max(v["date"] for v in history),
-                       archived=False, visits=history, favorite=False, manual={}, **fields(docs))
+        extracted = fields({url: docs[url]} if url in docs else {})
+        # A prefilter signal is enough. Keep unreviewed text only in documents.
+        clue = fields(docs)["research"] if homes else extracted["research"]
+        hint = clue not in ("", "暂无", "无", "待更新")
+        del extracted["research"]
+        teacher = dict(identity, id=teacher_id, research="", research_hint=hint,
+                       url=url, name=name, homepage_candidates=homes, curated={},
+                       directory_only=url in pages, homepage=url if soup and url not in pages else "",
+                       collected_at=max(v["date"] for v in history),
+                       archived=False, visits=history, favorite=False, manual={}, legacy_manual={}, **extracted)
         teacher["original"] = {k: teacher[k] for k in ("name", "title", "research", "email", "homepage", "url")}
         with db:
             db.execute("BEGIN IMMEDIATE")
             previous = get_record(db, "teachers", teacher_id)
             if previous:
                 teacher.update(favorite=previous["favorite"], manual=previous["manual"],
+                               legacy_manual=previous["legacy_manual"],
                                manual_targets=previous.get("manual_targets", {}), targets=previous["targets"])
                 if docs == original_docs:
+                    teacher["curated"] = previous.get("curated", {})
                     teacher["reviews"] = previous.get("reviews", {})
             match(teacher, docs, report)
             put_record(db, "documents", {"id": teacher_id, "sources": docs})
