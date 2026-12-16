@@ -8,7 +8,7 @@
 
 ### 启动写作
 
-每次用 `materials.create` 启动一个产物，首次请求不传跳过参数。按[本地命令格式](../SKILL.md#命令与面板)在用户工作目录执行 `python -m advisor materials.create request.json`，由助手准备 UTF-8 JSON。
+每次用 `materials.create` 启动一个产物，首次请求不传跳过参数。按[本地命令格式](core.md#命令与面板)在用户工作目录执行 `python -m advisor materials.create request.json`，由助手准备 UTF-8 JSON。
 
 | 字段 | 约定 |
 |---|---|
@@ -49,7 +49,7 @@
 
 套磁信由主 Agent [直接撰写](#群发套磁信)。简历和科研汇报在本地执行对应技能。同批同技能只简述一次名称和用途，按需给出[项目出处](../third_party/README.md)。立即打开返回的绝对路径 `entry`，以 `root` 解析上游参考文件、模板和脚本，在本次 `workspace` 执行。上游默认的问卷、筛选、导入和外发不得改变学生要求和授权范围。
 
-单独交付材料时，将 `{"task_id":"本次任务 ID","result":{...}}` 通过标准输入提交给 `materials.create -`。准备联系导师时改交 `mail.template`。仅查询 `materials.skill`、读入口或拿到 `awaiting_content` 都不算完成。入口或依赖不可用时先按[第三方清单](../third_party/README.md)恢复。校验失败就修复并重试，仍未完成时说明具体缺口。
+每份简历或科研汇报都通过标准输入向 `materials.create -` 提交 `{"task_id":"本次任务 ID","result":{...}}`，用作邮件附件时也一样。仅查询 `materials.skill`、读入口或拿到 `awaiting_content` 都不算完成。入口或依赖不可用时先按[第三方清单](../third_party/README.md)恢复。校验失败就修复并重试，仍未完成时说明具体缺口。
 
 ### 中英文简历
 
@@ -75,7 +75,9 @@
 
 ### 群发套磁信
 
-每批只[启动一次写作](#启动写作)，无需名单。有待确认经历时，[先请本人核对](#制作前确认经历)。按本次联系目标、语言和已选附件起草。以下是启动请求示例。
+每批共用一个[写作任务](#启动写作)，无需名单。改稿沿用当前任务和模板。若档案或导师资料变化导致任务失效，按最新事实重新启动写作。
+
+有待确认经历时，[先请本人核对](#制作前确认经历)。按本次联系目标、语言和已选附件起草。以下是启动请求示例。
 
 ```json
 {"kind":"letter","requirements":"咨询能否参加暑期科研","attachments":[]}
@@ -83,7 +85,7 @@
 
 打开返回的 `template`，用本次 `student`、学生原话和授权材料按[套磁邮件写作模板](email-template.md)撰写并核对。示例只说明写法。`result` 里放单行 `subject` 和从问候语到署名的完整通用 `body`，省去收件人称谓和 Markdown 标题。双语任务另交对照稿，`body` 只放主语言版本，`primary_language` 选 `zh`（默认）或 `en`。
 
-- **只写信**时，向 `materials.create` 提交 `task_id` 和 `result`，核对并交付一份可编辑的 TXT。无需配置邮箱，不创建邮件模板记录或逐人草稿。
+- **只写信**时，通过标准输入向 `materials.create -` 提交 `task_id` 和 `result`，核对并交付一份可编辑的 TXT。无需配置邮箱，不创建邮件模板记录或逐人草稿。
 - **准备联系导师**时，将 `task_id` 和 `result` 放进 [`mail.template` 的 `letter`](mail.md#2-先展示一封模板邮件)，接着展示完整模板，等学生回复。不要另交 `materials.create` 结束任务。
 
 ### 科研汇报
