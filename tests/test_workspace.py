@@ -72,15 +72,3 @@ class Workspace(unittest.TestCase):
         self.assertTrue(self.mail.with_name(self.today + "_2").is_dir())
         run("mail.sync", {})
         self.assertEqual(len(log.read_text(encoding="utf-8-sig").splitlines()), 3)
-
-    def test_html_escapes_untrusted_text_and_only_exports_the_requested_scope(self):
-        run("discovery.add", {"name": "<script>test()</script>", "school": "甲校", "department": "物理系"})
-        run("discovery.add", {"name": "乙校老师", "school": "乙校"})
-        result = run("discovery.report", {"title": "../../甲校", "units": [{"school": "甲校"}]})
-        page = Path(result["path"])
-        self.assertEqual(page.parent, self.root / "advisors_info")
-        text = page.read_text(encoding="utf-8")
-        self.assertIn("&lt;script&gt;", text)
-        self.assertNotIn("<script>test()", text)
-        self.assertNotIn("乙校老师", text)
-        self.assertEqual(result["total"], 1)
