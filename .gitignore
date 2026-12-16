@@ -9,3 +9,12 @@ __pycache__/
 *.db-*
 .local/
 node_modules/
+third_party/.installed/
+third_party/.installation.json
+/CV/
+/PPT/
+/email_drafts/
+/附件库/
+/experience/
+/advisors_info/
+/.find-an-advisor/

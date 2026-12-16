@@ -723,11 +723,21 @@ class Discovery(unittest.TestCase):
             "source": self.url + "/alex", "quote": "类脑计算", "homepage": self.url + "/alex",
             "research": "类脑计算", "research_source": self.url + "/alex", "research_quote": "类脑计算",
         }]})
-        task = run("materials.create", {"kind": "cv", "teacher_id": alex["id"]})
-        cv = run("materials.create", {"task_id": task["task_id"], "result": {
-            "name": "乔宁", "sections": {"教育": ["自动化"]},
-        }})
-        [draft] = run("mail.prepare", {"scope": "hits", "attachments": [cv["id"]]})["drafts"]
+        from docx import Document
+
+        supplied = Path(os.environ["FAA_DB"]).with_name("乔宁.docx")
+        doc = Document()
+        doc.add_paragraph("乔宁，自动化")
+        doc.save(supplied)
+        cv = run("materials.register", {"kind": "cv", "teacher_id": alex["id"], "path": str(supplied)})
+        def finalize_template():
+            item = run("mail.template", {"subject": "咨询科研", "body": "您好！想了解研究方向。",
+                                         "attachments": [cv["id"]]})
+            ref = {"template_id": item["id"], "revision": item["revision"]}
+            run("mail.finalize", {**ref, "confirm": True})
+            return ref
+
+        [draft] = run("mail.prepare", {**finalize_template(), "scope": "hits"})["drafts"]
         selection = {"draft_ids": [draft["id"]]}
         approval = run("mail.review", selection)
         self.assertEqual(approval["eligible"], selection["draft_ids"])
@@ -743,12 +753,14 @@ class Discovery(unittest.TestCase):
         self.assertFalse(run("mail.review", selection)["eligible"])
         with self.assertRaises(ValueError):
             run("mail.send", {"review_id": approval["review_id"], "confirm": True})
-        with self.assertRaises(ValueError):
-            run("mail.prepare", {"teacher_ids": [alex["id"]]})
+        ref = finalize_template()
+        with self.assertRaisesRegex(ValueError, "归档"):
+            run("mail.prepare", {**ref, "teacher_ids": [alex["id"]]})
         with self.assertRaises(ValueError):
             run("materials.create", {"kind": "letter", "teacher_id": alex["id"]})
-        [new] = run("mail.prepare", {"scope": "hits", "attachments": [cv["id"]]})["drafts"]
-        self.assertIn("附件", str(new["issues"]))
+        with self.assertRaisesRegex(ValueError, "专属附件"):
+            run("mail.prepare", {**ref, "scope": "hits"})
+        self.assertEqual([d["teacher_id"] for d in run("state", {})["drafts"]], [alex["id"]])
 
     def test_reassigned_url_does_not_reuse_cached_owner_during_partial_import(self):
         self.unit["snapshots"] = {
@@ -812,13 +824,16 @@ class Discovery(unittest.TestCase):
         self.assertEqual(response.status, 200)
         created = json.loads(response.read())
         self.assertEqual((created["source"], created["match"], created["directions"]), ("manual", "hit", ["测绘"]))
+        original, = run("state", {})["teachers"]
+        self.assertEqual(original["id"], created["id"])
+        self.assertNotIn("visits", created)
         run("discovery.update", {"id": created["id"], "department": "地学院"})
         client.request("GET", "/api/state")
         saved, = json.loads(client.getresponse().read())["teachers"]
         self.assertEqual(saved["department"], "地学院")
         self.assertFalse(self.seen)
         self.assertFalse(run("discovery.read", {"id": created["id"]})["items"][0]["sources"])
-        self.assertEqual(run("discovery.update", {"id": created["id"], "reset": True}), created)
+        self.assertEqual(run("discovery.update", {"id": created["id"], "reset": True}), original)
 
     def test_offline_import_reports_missing_directory_and_pagination_then_resumes_from_saved_pages(self):
         def ingest(snapshots):

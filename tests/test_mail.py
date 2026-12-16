@@ -1,4 +1,5 @@
 """T11–12. Review the same drafts the panel sees and deliver only to a test mailbox."""
+import csv
 import json
 import os
 import sys
@@ -9,6 +10,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from advisor.core import connect, put_record, run
+
+
+def version(t):
+    return {"template_id": t["id"], "revision": t["revision"]}
+
+
+def finalize(template):
+    return version(run("mail.finalize", {**version(template), "confirm": True}))
+
+
+def prepare_batch(*, attachments=None, **scope):
+    template = run("mail.template", {"subject": "咨询科研机会", "body": "您好！\n想请教能否参与研究。\n方萍",
+                                     "attachments": attachments or []})
+    return run("mail.prepare", {**finalize(template), **scope})
 
 
 class MailWorkflow(unittest.TestCase):
@@ -31,46 +46,163 @@ class MailWorkflow(unittest.TestCase):
         self.teacher(81, match="unknown")
         with self.assertRaises(ValueError):
             run("mail.prepare", {})
-        batch = run("mail.prepare", {"scope": "hits"})["drafts"]
+        batch = prepare_batch(scope="hits")["drafts"]
         self.assertEqual([str(i) for i in range(80)], [d["teacher_id"] for d in batch])
         self.assertFalse(batch[-1]["to"])
         self.assertIn("邮箱", str(batch[-1]["issues"]))
         self.assertIn("方萍", batch[-1]["body"])
         for unsupported in ("不打卡", "王老师", "论文", "项目"):
             self.assertNotIn(unsupported, batch[-1]["body"])
-        chosen = run("mail.prepare", {"teacher_ids": ["1", "81"]})
+        chosen = prepare_batch(teacher_ids=["1", "81"])
         self.assertEqual(["1", "81"], [d["teacher_id"] for d in chosen["drafts"]])
         self.assertTrue(all(d["status"] == "draft" for d in run("state", {})["drafts"]))
 
-    def material(self, kind, teacher_id, content):
-        task = run("materials.create", {"kind": kind, "teacher_id": teacher_id,
-                                        "requirements": "逐人核对研究方向"})
-        return run("materials.create", {"task_id": task["task_id"], "result": content})
+    def letter(self, content, attachments=None, **options):
+        task = run("materials.create", {"kind": "letter", "attachments": attachments or [],
+                                        "requirements": "咨询参与科研的机会", **options})
+        return {"task_id": task["task_id"], "result": content}
 
-    def test_letters_only_apply_to_their_named_recipient_and_current_scope(self):
+    def cv(self, teacher_id):
+        from docx import Document
+
+        supplied = self.folder / "student_copy.docx"
+        doc = Document()
+        doc.add_paragraph("方萍")
+        doc.save(supplied)
+        return run("materials.register", {"kind": "cv", "teacher_id": teacher_id, "path": str(supplied)})
+
+    def test_discuss_revise_finalize_then_generate_without_sending(self):
+        self.enable_mailbox()
+        initial = self.letter({"subject": "咨询科研机会", "body": "您好！\n想参加科研。\n方萍"})
+        t = run("mail.template", {"letter": initial})
+        self.assertEqual(t["status"], "editing")
+        self.assertEqual(run("state", {})["mail_templates"], [t])
+        self.assertFalse(run("state", {})["teachers"])
+        self.teacher(1)
+        self.teacher(2)
+        for incomplete in ({}, {"letter": initial}, version(t)):
+            with self.assertRaises(ValueError):
+                run("mail.prepare", {"scope": "hits", **incomplete})
+        for wrong in (None, "true", 1, False):
+            with self.assertRaises(ValueError):
+                run("mail.finalize", {**version(t), "confirm": wrong})
+        with self.assertRaises(ValueError):
+            run("materials.create", initial)
+        revised = run("mail.template", {**version(t), "subject": "咨询暑期科研"})
+        with self.assertRaisesRegex(ValueError, "版本"):
+            finalize(t)
+        first_final = finalize(revised)
+        cv = self.cv(None)
+        last = run("mail.template", {**first_final, "body": "您好！\n想请教暑期科研机会。附上简历。\n方萍",
+                                     "attachments": [cv["id"]]})
+        self.assertEqual(last["status"], "editing")
+        self.assertEqual(last["revision"], 3)
+        for ref in (first_final, version(last)):
+            with self.assertRaises(ValueError):
+                run("mail.prepare", {**ref, "scope": "hits"})
+        ref = finalize(last)
+        self.assertEqual(run("state", {})["drafts"], [])
+        self.assertEqual(run("state", {})["materials"], [cv])
+        with self.assertRaises(ValueError):
+            run("mail.send", {"review_id": ref["template_id"], "confirm": True})
+        batch = run("mail.prepare", {**ref, "scope": "hits"})
+        self.assertEqual(len(batch["drafts"]), 2)
+        for d in batch["drafts"]:
+            self.assertEqual((d["subject"], d["body"]), (last["subject"], d["salutation"] + "\n\n" + last["body"]))
+            self.assertEqual(d["attachments"], [cv["id"]])
+            self.assertEqual(d["batch_id"], batch["batch_id"])
+            self.assertEqual(d["template_revision"], 3)
+        state = run("state", {})
+        self.assertEqual(state["mail_templates"], [])
+        self.assertEqual(state["contacts"], [])
+        self.assertFalse(self.mailbox.exists())
+        self.assertEqual(state["materials"][-1]["body"], last["body"])
+
+    def test_one_new_letter_per_batch_only_the_greeting_and_address_vary(self):
+        text = {"subject": "咨询科研机会", "body": "您好！\n请问可以参与组内科研吗？\n方萍"}
+        submission = self.letter(text)
+        ref = finalize(run("mail.template", {"letter": submission}))
+        # The letter can be written even before the recipient list exists.
+        with self.assertRaises(ValueError):
+            run("mail.prepare", {"scope": "hits", **ref})
         self.teacher(1, name="林诺", research="轨迹评估")
+        self.teacher(2, name="李教授", research="诗歌史")
+        self.assertEqual(run("state", {})["materials"], [])
+        batch = {"scope": "hits", **ref}
+        first, second = run("mail.prepare", batch)["drafts"]
+        self.assertEqual(first["batch_id"], second["batch_id"])
+        self.assertNotEqual(first["to"], second["to"])
+        saved, = run("state", {})["materials"]
+        self.assertNotIn("teacher_id", saved)
+        self.assertEqual(Path(saved["path"]).read_text(encoding="utf-8"), text["subject"] + "\n\n" + text["body"])
+        for draft, greeting in [(first, "尊敬的林诺老师："), (second, "尊敬的李教授：")]:
+            self.assertEqual(draft["salutation"], greeting)
+            self.assertEqual(draft["body"], greeting + "\n\n" + text["body"])
+            self.assertEqual(draft["subject"], text["subject"])
+            self.assertFalse(draft["issues"])
+        with self.assertRaises(ValueError):
+            run("mail.prepare", batch)
+        with self.assertRaises(ValueError):
+            run("mail.update", {"id": first["id"], "letter_id": saved["id"]})
+        with self.assertRaises(ValueError):
+            run("mail.prepare", {"teacher_ids": ["1"], "letter_ids": [saved["id"]]})
+        plain, = prepare_batch(teacher_ids=["1"])["drafts"]
+        self.assertNotIn("参与组内科研", plain["body"])
+
+    def test_shared_draft_requires_current_facts_and_the_same_attachment_ids(self):
+        self.teacher(1, name="林诺")
+        cv = self.cv(None)
+        other = self.cv(None)
+        text = {"subject": "申请科研实习", "body": "您好！\n随信附上简历。"}
+        submission = self.letter(text, [cv["id"]])
+        batch = {"teacher_ids": ["1"], **finalize(run("mail.template", {"letter": submission}))}
+        with self.assertRaises(ValueError):
+            run("mail.prepare", dict(batch, attachments=[other["id"]]))
+        original = Path(cv["path"]).read_bytes()
+        Path(cv["path"]).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "附件"):
+            run("mail.prepare", batch)
+        Path(cv["path"]).write_bytes(original)
+        run("profile.update", {"grade":"大三"})
+        with self.assertRaisesRegex(ValueError, "画像"):
+            run("mail.prepare", batch)
+        self.assertEqual(run("state", {})["drafts"], [])
+
+    def test_english_batch_uses_one_body_and_does_not_expose_recipient_names(self):
+        self.teacher(1, name="Alex Li")
+        self.teacher(2, name="Dr. Rose Hill")
+        text = {"subject": "Research inquiry", "body": "May I join your group?\nPing Fang"}
+        for lang in ("en", "bilingual"):
+            content = dict(text, primary_language="en") if lang == "bilingual" else text
+            submission = self.letter(content, language=lang)
+            ref = finalize(run("mail.template", {"letter": submission}))
+            drafts = run("mail.prepare", {"scope": "hits", **ref})["drafts"]
+            for draft, name in zip(drafts, ["Alex Li", "Dr. Rose Hill"], strict=True):
+                self.assertFalse(draft["issues"])
+                self.assertEqual(draft["body"], f"Dear {name},\n\n" + text["body"])
+
+    def test_single_recipient_attachment_and_task_stay_scoped(self):
+        self.teacher(1, name="林诺")
         self.teacher(2, name="李昕")
-        text = {"salutation": "林老师您好！", "subject": "了解轨迹评估",
-                "body": "林老师您好！\n想请教需要做哪些准备才能参与轨迹评估研究。\n方萍"}
-        letter = self.material("letter", "1", text)
-        first, second = run("mail.prepare", {"scope": "hits", "letter_ids": [letter["id"]]})["drafts"]
-        self.assertEqual(first["body"], text["body"])
-        self.assertNotIn("轨迹", second["body"])
-        with self.assertRaises(ValueError):
-            run("mail.update", {"id": second["id"], "letter_id": letter["id"]})
-        with self.assertRaises(ValueError):
-            run("mail.prepare", {"teacher_ids": ["2"], "letter_ids": [letter["id"]]})
-        plain, = run("mail.prepare", {"teacher_ids": ["1"]})["drafts"]
-        self.assertNotIn("轨迹", plain["body"])
-        edited = run("mail.update", {"id": plain["id"], "letter_id": letter["id"]})
-        self.assertEqual(edited["body"], text["body"])
+        cv = self.cv("1")
+        text = {"subject": "咨询科研机会", "body": "您好！\n随信附上简历。"}
+        with self.assertRaisesRegex(ValueError, "通用附件"):
+            self.letter(text, [cv["id"]])
+        submission = self.letter(text, [cv["id"]], teacher_id="1")
+        ref = finalize(run("mail.template", {"letter": submission}))
+        with self.assertRaisesRegex(ValueError, "指定导师"):
+            run("mail.prepare", {"teacher_ids": ["2"], **ref})
+        self.teacher(1, name="赵青")
+        with self.assertRaisesRegex(ValueError, "导师信息"):
+            run("mail.prepare", {"teacher_ids": ["1"], **ref})
+        self.assertEqual(run("state", {})["drafts"], [])
 
     def test_joint_appointment_sharing_only_a_second_site_is_flagged(self):
         shared = "https://example.org/faculty/lin"
         for index, site in enumerate((shared, shared + "/", shared + "2")):
             main = f"https://faculty{index}.example.org/lin"
             self.teacher(index, name="林诺", homepage=main, homepages=[main, site])
-        drafts = run("mail.prepare", {"scope": "hits"})["drafts"]
+        drafts = prepare_batch(scope="hits")["drafts"]
         ids = [d["id"] for d in drafts]
         review = run("mail.review", {"draft_ids": ids})
         self.assertEqual(review["eligible"], [ids[0], ids[2]])
@@ -81,8 +213,8 @@ class MailWorkflow(unittest.TestCase):
     def test_existing_chinese_title_is_used_once(self):
         self.teacher(1, name="何老师")
         self.teacher(2, name="王教授")
-        he, wang = run("mail.prepare", {"scope": "hits"})["drafts"]
-        self.assertEqual([he["salutation"], wang["salutation"]], ["何老师您好！", "王教授您好！"])
+        he, wang = prepare_batch(scope="hits")["drafts"]
+        self.assertEqual([he["salutation"], wang["salutation"]], ["尊敬的何老师：", "尊敬的王教授："])
         self.assertFalse(he["issues"] or wang["issues"])
         typo = "何老师老师您好！"
         bad = run("mail.update", {"id": he["id"], "salutation": typo, "body": typo + "请教您一个问题"})
@@ -90,7 +222,7 @@ class MailWorkflow(unittest.TestCase):
 
     def test_english_greeting_accepts_surname_or_matching_full_name(self):
         self.teacher(1, name="John Li")
-        [draft] = run("mail.prepare", {"scope": "hits"})["drafts"]
+        [draft] = prepare_batch(scope="hits")["drafts"]
         for name, valid in (("Anne Li", False), ("Li", True), ("John Li", True)):
             greeting = f"Dear Professor {name},"
             run("mail.update", {"id": draft["id"], "salutation": greeting, "body": greeting + "\nHello!"})
@@ -108,10 +240,13 @@ class MailWorkflow(unittest.TestCase):
         self.teacher(8, email="")
         self.teacher(9)
         run("contact.update", {"teacher_id": "7"})
-        cv = self.material("cv", "1", {"sections": {"个人介绍": ["方萍"]}})
-        drafts = run("mail.prepare", {"scope": "hits"})["drafts"]
+        cv = self.cv("1")
+        drafts = prepare_batch(scope="hits")["drafts"]
         ids = [d["id"] for d in drafts]
         run("mail.update", {"id": ids[0], "attachments": [cv["id"]]})
+        with self.assertRaisesRegex(ValueError, "附件不一致"):
+            run("mail.review", {"draft_ids": ids})
+        run("mail.update", {"id": ids[0], "attachments": []})
         run("mail.update", {"id": ids[4], "attachments": [cv["id"]]})
         run("mail.update", {"id": ids[5], "salutation": "乔峰老师您好！", "body": "乔峰老师您好！\n咨询"})
         run("mail.update", {"id": ids[8], "to": "lin9@example.org,other@example.org"})
@@ -128,12 +263,11 @@ class MailWorkflow(unittest.TestCase):
         from email.parser import BytesParser
 
         teacher = run("discovery.add", {"name": "陈依", "email": "chen@example.org"})
-        content = {"subject": "咨询参与课题的准备工作", "salutation": "陈老师您好！",
-                   "body": "陈老师您好！\n想了解申请本科科研需要哪些准备。\n方萍"}
-        letter = self.material("letter", teacher["id"], content)
-        cv = self.material("cv", teacher["id"], {"sections": {"个人介绍": ["方萍"]}})
-        draft, = run("mail.prepare", {"teacher_ids": [teacher["id"]], "letter_ids": [letter["id"]],
-                                      "attachments": [cv["id"]]})["drafts"]
+        content = {"subject": "咨询参与课题的准备工作", "body": "您好！\n想了解申请本科科研需要哪些准备。\n方萍"}
+        cv = self.cv(teacher["id"])
+        letter = self.letter(content, [cv["id"]], teacher_id=teacher["id"])
+        ref = finalize(run("mail.template", {"letter": letter}))
+        draft, = run("mail.prepare", {"teacher_ids": [teacher["id"]], **ref})["drafts"]
         selection = {"draft_ids": [draft["id"]]}
         review = run("mail.review", selection)
         self.assertFalse(review["configured"])
@@ -146,14 +280,14 @@ class MailWorkflow(unittest.TestCase):
         self.assertEqual("1", message["X-Unsent"])
         self.assertEqual("chen@example.org", message["To"])
         self.assertEqual(content["subject"], message["Subject"])
-        self.assertEqual(content["body"], message.get_body().get_content().replace("\r\n", "\n").rstrip())
+        self.assertEqual("尊敬的陈依老师：\n\n" + content["body"], message.get_body().get_content().replace("\r\n", "\n").rstrip())
         part, = message.iter_attachments()
         self.assertEqual(Path(cv["path"]).read_bytes(), part.get_payload(decode=True))
         self.assertEqual(1, run("mail.export", selection)["exported"])
 
     def test_school_department_and_roster_address_changes_expire_approval(self):
         teacher = run("discovery.add", {"name": "王晨", "match": "hit", "email": "wang@example.org"})
-        [draft] = run("mail.prepare", {"scope": "hits"})["drafts"]
+        [draft] = prepare_batch(scope="hits")["drafts"]
         selection = {"draft_ids": [draft["id"]]}
         for change in ({"school": "江大"}, {"department": "自动化系"}, {"email": ""}):
             review = run("mail.review", selection)
@@ -168,8 +302,8 @@ class MailWorkflow(unittest.TestCase):
 
     def test_review_expires_after_edits_file_replacement_or_changed_sender(self):
         self.teacher(1)
-        cv = self.material("cv", "1", {"sections": {"个人介绍": ["方萍"]}})
-        draft, = run("mail.prepare", {"scope": "hits", "attachments": [cv["id"]]})["drafts"]
+        cv = self.cv("1")
+        draft, = prepare_batch(scope="hits", attachments=[cv["id"]])["drafts"]
         selection = {"draft_ids": [draft["id"]]}
 
         def authorize():
@@ -209,10 +343,15 @@ class MailWorkflow(unittest.TestCase):
             self.teacher(i)
         self.teacher(78, email="")
         self.teacher(79, department="数据系", email="lin0@example.org")
-        cv = self.material("cv", "0", {"sections": {"个人介绍": ["方萍"]}})
-        drafts = run("mail.prepare", {"scope": "hits"})["drafts"]
-        for d in drafts[:2]:
-            run("mail.update", {"id": d["id"], "attachments": [cv["id"]]})
+        cv = self.cv(None)
+        private = self.cv("0")
+        content = {"subject": "咨询参与科研的机会",
+                   "body": "您好！我是方萍，想请教能否加入贵组参与研究。随信附上简历。\n\n祝好，\n方萍"}
+        letter = self.letter(content, [cv["id"]])
+        ref = finalize(run("mail.template", {"letter": letter}))
+        drafts = run("mail.prepare", {"scope": "hits", **ref})["drafts"]
+        self.assertEqual(len([m for m in run("state", {})["materials"] if m["kind"] == "letter"]), 1)
+        run("mail.update", {"id": drafts[1]["id"], "attachments": [private["id"]]})
         run("mail.update", {"id": drafts[2]["id"], "salutation": "王老师您好"})
         selection = {"draft_ids": [d["id"] for d in drafts if d["teacher_id"] not in {"3", "4"}]}
         review = run("mail.review", selection)
@@ -229,21 +368,82 @@ class MailWorkflow(unittest.TestCase):
         messages = self.delivered()
         self.assertCountEqual(["lin0@example.org"] + [f"lin{i}@example.org" for i in range(5, 78)],
                               [m["to"] for m in messages])
-        self.assertEqual(drafts[0]["body"], messages[0]["body"])
         path = Path(cv["path"])
-        self.assertEqual({path.name: hashlib.sha256(path.read_bytes()).hexdigest()}, messages[0]["files"])
+        for i, message in zip([0, *range(5, 78)], messages, strict=True):
+            self.assertEqual(message["to"], f"lin{i}@example.org")
+            self.assertEqual(message["subject"], content["subject"])
+            self.assertEqual(message["body"], f"尊敬的林{i}老师：\n\n" + content["body"])
+            self.assertEqual({path.name: hashlib.sha256(path.read_bytes()).hexdigest()}, message["files"])
         self.assertEqual(74, sum(d["status"] == "sent" for d in run("state", {})["drafts"]))
+
+    def test_one_attachment_choice_per_send_and_no_implicit_reuse(self):
+        import hashlib
+        from email import policy
+        from email.parser import BytesParser
+        from pypdf import PdfWriter
+
+        self.enable_mailbox()
+        for i in range(4):
+            self.teacher(i)
+        cv = self.cv(None)
+        materials = [cv]
+        for kind, name in (("transcript", "成绩单.pdf"), ("other", "研究摘要.pdf")):
+            path = self.folder / name
+            pdf = PdfWriter()
+            pdf.add_blank_page(width=595, height=842)
+            pdf.write(path)
+            materials.append(run("materials.register", {"kind": kind, "path": str(path)}))
+        files = [m["id"] for m in materials]
+        first = prepare_batch(teacher_ids=["0", "1"], attachments=[cv["id"]])["drafts"]
+        second = prepare_batch(teacher_ids=["2", "3"])["drafts"]
+        self.assertEqual([d["attachments"] for d in second], [[], []])
+        batch = {"draft_ids": [d["id"] for d in second]}
+        stale = run("mail.review", batch)
+        with self.assertRaisesRegex(ValueError, "通用附件"):
+            run("mail.attachments", dict(batch, attachments=[self.cv("2")["id"]]))
+        with self.assertRaisesRegex(ValueError, "通用附件"):
+            prepare_batch(scope="hits", attachments=[self.cv("2")["id"]])
+        with self.assertRaises(ValueError):
+            run("mail.attachments", dict(batch, attachments=[cv["id"], "missing"]))
+        self.assertEqual(run("state", {})["drafts"], first + second)
+        replaced = run("mail.attachments", dict(batch, attachments=files + files))["drafts"]
+        self.assertEqual([d["attachments"] for d in replaced], [files, files])
+        with self.assertRaisesRegex(ValueError, "重新审核"):
+            run("mail.send", {"review_id": stale["review_id"], "confirm": True})
+        with self.assertRaisesRegex(ValueError, "附件不一致"):
+            run("mail.export", {"draft_ids": [first[0]["id"], second[0]["id"]]})
+        expected = {Path(m["path"]).name: Path(m["path"]).read_bytes() for m in materials}
+        for draft in run("mail.export", batch)["drafts"]:
+            message = BytesParser(policy=policy.default).parsebytes(Path(draft["export_path"]).read_bytes())
+            self.assertEqual({a.get_filename(): a.get_payload(decode=True) for a in message.iter_attachments()}, expected)
+        self.assertFalse(self.mailbox.exists())
+        for drafts in (first, second):
+            review = run("mail.review", {"draft_ids": [d["id"] for d in drafts]})
+            result = run("mail.send", {"review_id": review["review_id"], "confirm": True})
+            self.assertEqual(result["sent"], 2)
+        sent = self.delivered()
+        self.assertEqual(len(sent), 4)
+        for i, message in enumerate(sent):
+            self.assertEqual(message["files"], {k: hashlib.sha256(v).hexdigest() for k, v in expected.items()
+                                                 if i >= 2 or k == Path(cv["path"]).name})
+        with self.assertRaisesRegex(ValueError, "已提交"):
+            run("mail.attachments", dict(batch, attachments=[]))
 
     def test_t12_retry_only_confirmed_failures_after_fresh_review(self):
         self.enable_mailbox()
         for user in ["ok", "fail", "lost", "copy"]:
             self.teacher(user, email=f"{user}@example.org")
-        drafts = run("mail.prepare", {"scope": "hits"})["drafts"]
+        drafts = prepare_batch(scope="hits")["drafts"]
         ids = {"draft_ids": [d["id"] for d in drafts]}
         review = run("mail.review", ids)
         other_window = run("mail.review", ids)
         result = run("mail.send", {"review_id": review["review_id"], "confirm": True})
         self.assertEqual((2, 1, 1), (result["sent"], result["failed"], result["uncertain"]))
+        ledger, = (self.folder / "email_drafts").glob("*/记录表.csv")
+        with ledger.open(encoding="utf-8-sig", newline="") as f:
+            header, *sent = csv.reader(f)
+        self.assertEqual(header, ["姓名", "院系", "邮箱"])
+        self.assertEqual([row[2] for row in sent], ["ok@example.org", "copy@example.org"])
         self.assertEqual(["sent", "failed", "uncertain", "sent"], [d["status"] for d in result["drafts"]])
         self.assertTrue(result["drafts"][1]["error"])
         with self.assertRaises(ValueError):
@@ -256,7 +456,7 @@ class MailWorkflow(unittest.TestCase):
         self.assertCountEqual(["ok@example.org", "fail@example.org", "lost@example.org", "copy@example.org"],
                               [m["to"] for m in self.delivered()])
         self.teacher(5, email="LOST@example.org")
-        new_batch = run("mail.prepare", {"scope": "hits"})["drafts"]
+        new_batch = prepare_batch(scope="hits")["drafts"]
         self.assertTrue(all(d["issues"] for d in new_batch))
         self.assertEqual(3, len(run("state", {})["contacts"]))
 
@@ -265,7 +465,7 @@ class MailWorkflow(unittest.TestCase):
             "command": sys.executable, "args": ["-c", "raise SystemExit(1)"], "account_name": "controlled",
         })
         self.teacher(1)
-        draft, = run("mail.prepare", {"scope": "hits"})["drafts"]
+        draft, = prepare_batch(scope="hits")["drafts"]
         review = run("mail.review", {"draft_ids": [draft["id"]]})
         result = run("mail.send", {"review_id": review["review_id"], "confirm": True})
         self.assertEqual((1, 0), (result["exported"], result["sent"]))
@@ -293,7 +493,13 @@ class MailWorkflow(unittest.TestCase):
                 response = client.getresponse()
                 return response.status, json.loads(response.read())
 
-        _, batch = post("prepare", scope="hits")
+        self.assertEqual(400, post("prepare", scope="hits", letter={})[0])
+        self.assertEqual(400, post("prepare", scope="hits")[0])
+        self.assertEqual(400, post("template", letter={})[0])
+        _, template = post("template", subject="咨询科研", body="您好！\n请问有机会参与科研吗？")
+        self.assertEqual(400, post("prepare", scope="hits", **version(template))[0])
+        self.assertEqual(200, post("finalize", **version(template), confirm=True)[0])
+        _, batch = post("prepare", scope="hits", **version(template))
         key = batch["drafts"][0]["id"]
         self.assertEqual(400, post("update", id=key, attachments=[str(self.folder / "student.db")])[0])
         self.assertEqual(400, post("export", draft_ids=[key], path=str(self.folder))[0])
@@ -311,7 +517,7 @@ class MailWorkflow(unittest.TestCase):
         config = json.loads(os.environ["FAA_MAIL_MCP"])
         os.environ["FAA_MAIL_MCP"] = json.dumps({**config, "account_name": "not-configured"})
         self.teacher(1)
-        draft, = run("mail.prepare", {"scope": "hits"})["drafts"]
+        draft, = prepare_batch(scope="hits")["drafts"]
         review = run("mail.review", {"draft_ids": [draft["id"]]})
         result = run("mail.send", {"review_id": review["review_id"], "confirm": True})
         self.assertEqual((1, 0), (result["exported"], result["uncertain"]))
@@ -319,11 +525,8 @@ class MailWorkflow(unittest.TestCase):
 
     def test_manually_supplied_english_teacher_and_registered_cv_are_reviewable(self):
         professor = run("discovery.add", {"name": "Alex Li", "email": "alex@example.org"})
-        existing = self.material("cv", professor["id"], {"sections": {"个人介绍": ["方萍"]}})
-        supplied = self.folder / "student_copy.docx"
-        supplied.write_bytes(Path(existing["path"]).read_bytes())
-        cv = run("materials.register", {"kind": "cv", "teacher_id": professor["id"], "path": str(supplied)})
-        draft, = run("mail.prepare", {"teacher_ids": [professor["id"]], "attachments": [cv["id"]]})["drafts"]
+        cv = self.cv(professor["id"])
+        draft, = prepare_batch(teacher_ids=[professor["id"]], attachments=[cv["id"]])["drafts"]
         self.assertEqual([], draft["issues"])
         self.assertEqual([draft["id"]], run("mail.review", {"draft_ids": [draft["id"]]})["eligible"])
         edited = run("mail.update", {"id": draft["id"], "salutation": "Dear Professor Li,",
@@ -333,7 +536,7 @@ class MailWorkflow(unittest.TestCase):
     def test_second_failed_attempt_also_expires_other_windows_confirmation(self):
         self.enable_mailbox()
         self.teacher(1, email="fail@example.org")
-        draft, = run("mail.prepare", {"scope": "hits"})["drafts"]
+        draft, = prepare_batch(scope="hits")["drafts"]
         selection = {"draft_ids": [draft["id"]]}
 
         def approval():

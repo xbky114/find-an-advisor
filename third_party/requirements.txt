@@ -1,6 +1,6 @@
-# Python 3.12+. Local CV, letter, editable PPTX and verification paths.
+# Python 3.12+. Local CV, editable PPTX and verification paths.
+# CV generation also needs XeLaTeX on PATH (see README.md).
 python-docx>=1.2,<2
-rendercv[full]==2.8
 pypdf>=5
 python-pptx>=1.0.2,<2
 XlsxWriter>=3

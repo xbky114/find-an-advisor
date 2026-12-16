@@ -14,7 +14,11 @@ from datetime import datetime, timezone
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from .core import connect, database_path, delete_record, get_record, list_records, put_record
+from . import mail_files, mail_service
+from .core import connect, delete_record, get_record, list_records, put_record
+from .workspace import project
+from .materials import (ATTACHMENT_FORMATS, attachment_selection, finish_batch_letter,
+                        letter_text, preview_batch_letter)
 
 
 def _ids(values):
@@ -27,13 +31,6 @@ def _get(db, kind, key):
     if isinstance(key, str) and (row := get_record(db, kind, key)):
         return row
     raise ValueError(f"找不到 {kind} 记录，请刷新后重试")
-
-
-def _letter(db, key):
-    letter = _get(db, "materials", key)
-    if letter.get("kind") != "letter":
-        raise ValueError("请选择已制作的套磁信")
-    return letter["teacher_id"], {k: letter[k] for k in ("salutation", "subject", "body")}
 
 
 def _identity(teacher, address):
@@ -51,17 +48,22 @@ def _identity(teacher, address):
 _TITLE = r"(?:老师|副?教授|博士|副?研究员|院士)"
 
 
-def _greeting(name):
+def _greeting(name, language=None):
     name = name.strip()
-    return name + ("您好！" if re.search(_TITLE + "$", name) else "老师您好！")
+    if language == "en":
+        return f"Dear {name},"
+    title = name if re.search(_TITLE + "$", name) else name + "老师"
+    return f"尊敬的{title}：" if language == "zh" else title + "您好！"
 
 
 def _greeting_matches(greeting, name):
-    name = re.sub(_TITLE + "$", "", name.strip()).strip()
-    if not name or not greeting.strip() or len(greeting.splitlines()) != 1:
+    if not name.strip() or not greeting.strip() or len(greeting.splitlines()) != 1:
         return False
-    if greeting == _greeting(name):
+    if any(greeting == _greeting(name, language) for language in (None, "zh", "en")):
         return True
+    name = re.sub(_TITLE + "$", "", name.strip()).strip()
+    if not name:
+        return False
     if re.match(r"[\u3400-\u9fff]", name):
         title = re.escape(name) + "|" + re.escape(name[0])
         return bool(re.fullmatch(fr"(?:尊敬的)?(?:{title}){_TITLE}[，, ]*(?:您好|你好)?[!！。,:：， ]*", greeting))
@@ -90,7 +92,7 @@ def _check(db, drafts):
         issues = []
         if teacher.get("archived"):
             issues.append("导师已归档，请在当前名单核实身份并重新准备草稿")
-        if not re.fullmatch(r"[\w%+'-]+(?:\.[\w%+'-]+)*@[\w-]+(?:\.[\w-]+)+", address):
+        if not mail_service.ADDRESS.fullmatch(address):
             issues.append("邮箱缺失或无效，请核实单一地址")
         elif (teacher.get("email") or "").strip().casefold() != address.casefold():
             issues.append("名单邮箱缺失或与草稿不符，请先在导师名单核实并补正邮箱，再核对草稿")
@@ -101,7 +103,7 @@ def _check(db, drafts):
         for i in draft["attachments"]:
             material = _get(db, "materials", i)
             path = Path(material["path"])
-            if material["kind"] not in ("cv", "ppt") or material.get("teacher_id") not in (None, teacher["id"]):
+            if material["kind"] not in ATTACHMENT_FORMATS or material.get("teacher_id") not in (None, teacher["id"]):
                 issues.append("附件类型或所属导师不符")
             elif not path.is_file() or not path.stat().st_size:
                 issues.append("附件缺失或为空")
@@ -118,28 +120,123 @@ def _check(db, drafts):
     return drafts
 
 
-def _edit(db, data):
-    draft = _get(db, "drafts", data.get("id"))
+def _editable(db, key):
+    draft = _get(db, "drafts", key)
     if draft["status"] not in {"draft", "failed"}:
         raise ValueError("这封邮件已提交，请先核实投递状态")
-    if "letter_id" in data:
-        teacher_id, text = _letter(db, data["letter_id"])
-        if draft["teacher_id"] != teacher_id:
-            raise ValueError("套磁信与导师不匹配")
-        draft.update(text)
+    draft.pop("export_path", None)
+    draft["revision"] = draft.get("revision", 0) + 1
+    return draft
+
+
+def _edit(db, data):
+    draft = _editable(db, data.get("id"))
     for field in ("to", "salutation", "subject", "body"):
         if field in data:
             if not isinstance(data[field], str):
                 raise ValueError("邮件内容须为文本")
             draft[field] = data[field]
     if "attachments" in data:
-        draft["attachments"] = _ids(data["attachments"])
-    draft.pop("export_path", None)
-    draft["revision"] = draft.get("revision", 0) + 1
+        draft["attachments"] = list(attachment_selection(db, data["attachments"]))
     return _check(db, [draft])[0]
 
 
+def _set_attachments(db, data):
+    drafts = [_editable(db, key) for key in _ids(data.get("draft_ids"))]
+    if not drafts:
+        raise ValueError("请勾选要统一设置附件的草稿")
+    files = attachment_selection(db, data.get("attachments"), shared=len(drafts) > 1)
+    for draft in drafts:
+        draft["attachments"] = list(files)
+    return {"drafts": _check(db, drafts)}
+
+
+def _current_template(db, data):
+    template = get_record(db, "mail_templates", data.get("template_id"))
+    if not template:
+        raise ValueError("请先保存本批邮件模板。已生成群发数据的模板不能重复使用")
+    if type(data.get("revision")) is not int or data["revision"] != template["revision"]:
+        raise ValueError("模板版本已变化，请重新查看最新版")
+    return template
+
+
+def _template_files(db, template):
+    files = attachment_selection(db, template["attachments"])
+    owners = {m["teacher_id"] for m in files.values() if m.get("teacher_id")}
+    if template.get("teacher_id"):
+        owners.add(template["teacher_id"])
+    if len(owners) > 1:
+        raise ValueError("请核对导师专属附件，群发只能用通用附件")
+    copies = {}
+    for key, item in files.items():
+        path = Path(item["path"])
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError("模板附件缺失或为空，请重新选择")
+        copies[key] = (path, path.read_bytes())
+    return copies, owners
+
+
+def _hashes(files):
+    return {key: hashlib.sha256(raw).hexdigest() for key, (_, raw) in files.items()}
+
+
+def _save_template(db, data):
+    previous = None
+    if "letter" in data:
+        if set(data) != {"letter"}:
+            raise ValueError("首次提交只需提供写作任务和模板内容")
+        task, text = preview_batch_letter(db, data["letter"])
+        if get_record(db, "mail_templates", task["id"]):
+            raise ValueError("该任务已有模板，请按最新版本修改")
+        template = dict(text, id=task["id"], task_id=task["id"], attachments=task["attachment_ids"])
+        template["mail_dir"] = Path(task["workspace"]).name
+        if task.get("teacher_id"):
+            template["teacher_id"] = task["teacher_id"]
+    else:
+        if "template_id" in data or "revision" in data:
+            template = _current_template(db, data)
+            previous = template["attachment_hashes"]
+            if data.get("from_file") is True:
+                template.update(mail_files.read_template(template["mail_dir"]))
+        else:
+            template = {"attachments": [], "primary_language": "zh"}
+        for key in ("subject", "body", "attachments"):
+            if key in data:
+                template[key] = data[key]
+        template.update(letter_text(template, template["primary_language"]))
+    files, _ = _template_files(db, template)
+    if not template.get("mail_dir"):
+        template["mail_dir"] = project("email_drafts").name
+    mail_files.write(template["mail_dir"], template, files, previous)
+    template.update(attachments=list(files), attachment_hashes=_hashes(files),
+                    status="editing", revision=template.get("revision", 0) + 1)
+    return put_record(db, "mail_templates", template)
+
+
+def _validate_template(db, template):
+    if template.get("task_id"):
+        preview_batch_letter(db, {"task_id": template["task_id"], "result": template})
+    files, owners = _template_files(db, template)
+    if _hashes(files) != template["attachment_hashes"]:
+        raise ValueError("模板附件内容已变化，请核对文件后重新保存并定稿")
+    if template.get("mail_dir"):
+        mail_files.validate(template)
+    return owners
+
+
+def _finalize(db, data):
+    template = _current_template(db, data)
+    if data.get("confirm") is not True:
+        raise ValueError("请先和学生核对完整模板，明确同意后再定稿")
+    _validate_template(db, template)
+    template["status"] = "finalized"
+    return put_record(db, "mail_templates", template)
+
+
 def _prepare(db, data):
+    template = _current_template(db, data)
+    if template["status"] != "finalized":
+        raise ValueError("请先确认当前版本的模板并定稿，再生成群发数据")
     if "teacher_ids" in data and "scope" not in data:
         teachers = [_get(db, "teachers", i) for i in _ids(data["teacher_ids"])]
         if any(t.get("archived") for t in teachers):
@@ -149,24 +246,26 @@ def _prepare(db, data):
                     if t.get("match") == "hit" and not t.get("archived")]
     else:
         raise ValueError("请指定本次要联系的 teacher_ids，或用 scope=hits 选择全部命中者")
-    profile = get_record(db, "profile", "me") or {}
-    letters = {}
-    for key in _ids(data.get("letter_ids", [])):
-        target, text = _letter(db, key)
-        if target in letters or target not in {t["id"] for t in teachers}:
-            raise ValueError("请为入选导师每人指定至多一封套磁信")
-        letters[target] = text
+    if not teachers:
+        raise ValueError("请先选择至少一位收件人，已定稿模板仍可使用")
+    owners = _validate_template(db, template)
+    if owners and owners != {t["id"] for t in teachers}:
+        raise ValueError("单人任务或专属附件只能用于指定导师，群发请使用通用附件")
+    if not template.get("mail_dir"):
+        raise ValueError("请重新保存旧版模板，再定稿")
+    if template.get("task_id"):
+        finish_batch_letter(db, template)
+    batch_id = uuid4().hex
     drafts = []
     for teacher in teachers:
-        greeting = _greeting(teacher["name"])
-        body = (f"{greeting}\n\n想请教您，组里近期是否有适合本科生参与的科研工作？"
-                f"如果方便，也想了解入门需要做哪些准备。感谢您的时间！\n\n{profile.get('name', '')}")
-        address = teacher.get("email") or ""
-        draft = dict(teacher_id=teacher["id"], to=address, salutation=greeting, body=body,
-                     subject="咨询本科生参与科研的机会", attachments=_ids(data.get("attachments", [])), status="draft")
-        draft.update(letters.get(teacher["id"], {}))
+        greeting = _greeting(teacher["name"], template["primary_language"])
+        draft = dict(batch_id=batch_id, mail_dir=template["mail_dir"], teacher_id=teacher["id"], to=teacher.get("email") or "",
+                     template_id=template["id"], template_revision=template["revision"],
+                     attachments=template["attachments"], status="draft", salutation=greeting,
+                     subject=template["subject"], body=f"{greeting}\n\n{template['body']}")
         drafts.append(put_record(db, "drafts", draft))
-    return {"drafts": _check(db, drafts)}
+    delete_record(db, "mail_templates", template["id"])
+    return {"batch_id": batch_id, "drafts": _check(db, drafts)}
 
 
 def _batch(db, values):
@@ -174,6 +273,9 @@ def _batch(db, values):
     if not ids:
         raise ValueError("请选择要审核的草稿")
     drafts = _check(db, [_get(db, "drafts", i) for i in ids])
+    outgoing = [d for d in drafts if not d["issues"]]
+    if len({frozenset(d["attachments"]) for d in outgoing}) > 1:
+        raise ValueError("本批次附件不一致，请先统一设置附件或分批处理，再重新审核")
     # One read per material, shared across this operation. These same bytes are
     # used for export or delivery, even if the original changes after comparison.
     files = {}
@@ -191,7 +293,7 @@ def _batch(db, values):
                 path = Path(materials[key]["path"])
                 files[key] = (path, path.read_bytes())
     config = os.getenv("FAA_MAIL_MCP", "")
-    batch = {"drafts": drafts, "eligible": [d["id"] for d in drafts if not d["issues"]],
+    batch = {"drafts": drafts, "eligible": [d["id"] for d in outgoing],
              "teachers": teachers, "materials": materials, "configured": bool(config)}
     signatures = {key: (str(path), hashlib.sha256(raw).hexdigest()) for key, (path, raw) in files.items()}
     payload = json.dumps([batch, signatures, config], sort_keys=True)
@@ -209,9 +311,7 @@ def _export(db, draft, files):
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         kind, subtype = mime.split("/", 1)
         message.add_attachment(raw, maintype=kind, subtype=subtype, filename=path.name)
-    folder = database_path().parent / "outbox"
-    folder.mkdir(exist_ok=True, mode=0o700)
-    output = folder / (uuid4().hex + ".eml")
+    output = mail_files.export_path(draft, _get(db, "teachers", draft["teacher_id"]))
     with output.open("xb") as stream:
         stream.write(message.as_bytes())
     draft["export_path"] = str(output)
@@ -245,6 +345,7 @@ def _record(db, draft, status):
             "teacher_id": teacher["id"], "name": teacher["name"], "email": draft["to"],
             "school": teacher.get("school", ""), "department": teacher.get("department", ""),
             "status": "contacted", "draft_id": draft["id"], "updated_at": draft["sent_at"],
+            "mail_dir": draft["mail_dir"],
         })
     elif status == "failed":
         draft["error"] = "发送被拒，请核实邮箱、发件权限及收件人白名单"
@@ -252,17 +353,24 @@ def _record(db, draft, status):
         draft["error"] = "投递结果不明，请查发件箱或联系服务商，不要直接重发"
     put_record(db, "drafts", draft)
     db.commit()
+    if status == "sent":
+        try:
+            sync_ledger(db, draft["mail_dir"])
+        except (OSError, ValueError) as exc:
+            draft["error"] = f"已发送，记录表暂未更新，关闭占用文件后执行 mail.sync。{exc}"
+            put_record(db, "drafts", draft)
+            db.commit()
+
+
+def sync_ledger(db, name):
+    contacts = [c for c in list_records(db, "contacts") if c.get("mail_dir") == name]
+    mail_files.ledger(name, contacts)
 
 
 async def _deliver(db, result, pending, files):
-    from mcp import ClientSession, StdioServerParameters, stdio_client
-
-    config = json.loads(os.environ["FAA_MAIL_MCP"])
+    config = mail_service.service_config()
     account = config["account_name"]
-    if not isinstance(account, str) or not account.strip():
-        raise ValueError("请在本机选择发件账户")
-    server = StdioServerParameters(command=config["command"], args=config["args"])
-    with TemporaryDirectory() as temp, open(os.devnull, "w") as errlog:
+    with TemporaryDirectory() as temp:
         paths = {}
         for key, (source, content) in files.items():
             directory = Path(temp) / uuid4().hex
@@ -270,38 +378,30 @@ async def _deliver(db, result, pending, files):
             copy = directory / source.name
             copy.write_bytes(content)
             paths[key] = str(copy)
-        async with stdio_client(server, errlog=errlog) as streams:
-            async with ClientSession(*streams, read_timeout_seconds=60) as client:
-                await client.initialize()
-                catalog = await client.list_tools()
-                required = {"account_name", "recipients", "subject", "body", "attachments"}
-                if not any(t.name == "send_email" and required <= set(t.input_schema.get("properties", {}))
-                           for t in catalog.tools):
-                    raise ValueError("所选服务没有兼容的 send_email 工具")
-                if any(t.name == "list_available_accounts" for t in catalog.tools):
-                    accounts = await client.call_tool("list_available_accounts", {})
-                    rows = accounts.structured_content
-                    if isinstance(rows, dict):
-                        rows = rows.get("result")
-                    if accounts.is_error or not isinstance(rows, list) or not any(
-                        row.get("account_name") == account and row.get("can_send") is True for row in rows
-                    ):
-                        raise ValueError("发件账户不可用")
-                while pending:
-                    draft = pending.popleft()
-                    response = await client.call_tool("send_email", {
-                        "account_name": account, "recipients": [draft["to"]],
-                        "subject": draft["subject"], "body": draft["body"],
-                        "attachments": [paths[key] for key in draft["attachments"]],
-                    })
-                    status = _outcome(response, draft["to"])
-                    _record(db, draft, status)
-                    result[status] += 1
+        async with mail_service.session(config) as client:
+            tools = await mail_service.send_tools(client)
+            if "send_email" not in tools:
+                raise ValueError("所选服务没有兼容的 send_email 工具")
+            if "list_available_accounts" in tools:
+                row = await mail_service.selected_account(client, account)
+                if not row or row.get("can_send") is not True:
+                    raise ValueError("发件账户不可用")
+            while pending:
+                draft = pending.popleft()
+                response = await client.call_tool("send_email", {
+                    "account_name": account, "recipients": [draft["to"]],
+                    "subject": draft["subject"], "body": draft["body"],
+                    "attachments": [paths[key] for key in draft["attachments"]],
+                })
+                status = _outcome(response, draft["to"])
+                _record(db, draft, status)
+                result[status] += 1
 
 
 def _finish(db, batch, files, send=False):
     result = dict(sent=0, failed=0, uncertain=0, exported=0, drafts=batch["drafts"])
     outgoing = [d for d in batch["drafts"] if d["id"] in batch["eligible"]]
+    mail_files.prepare_delivery(outgoing, files)
     if outgoing and send and batch["configured"]:
         for draft in outgoing:
             teacher = _get(db, "teachers", draft["teacher_id"])
@@ -333,8 +433,12 @@ def _finish(db, batch, files, send=False):
 
 
 _FIELDS = {
-    "mail.prepare": {"scope", "teacher_ids", "attachments", "letter_ids"},
-    "mail.update": {"id", "letter_id", "to", "salutation", "subject", "body", "attachments"},
+    "mail.template": {"letter", "template_id", "revision", "subject", "body", "attachments", "from_file"},
+    "mail.sync": set(),
+    "mail.finalize": {"template_id", "revision", "confirm"},
+    "mail.prepare": {"scope", "teacher_ids", "template_id", "revision"},
+    "mail.update": {"id", "to", "salutation", "subject", "body", "attachments"},
+    "mail.attachments": {"draft_ids", "attachments"},
     "mail.review": {"draft_ids"},
     "mail.export": {"draft_ids"},
     "mail.send": {"review_id", "confirm"},
@@ -342,14 +446,31 @@ _FIELDS = {
 
 
 def handle(action, data):
+    if action == "mail.check":
+        return mail_service.check(data)
     if action not in _FIELDS or data.keys() - _FIELDS[action]:
         raise ValueError("不支持的邮件操作或参数")
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if action == "mail.sync":
+            names = {c["mail_dir"] for c in list_records(db, "contacts") if c.get("mail_dir")}
+            for name in names:
+                sync_ledger(db, name)
+            for draft in list_records(db, "drafts"):
+                if draft["status"] == "sent" and draft.get("error", "").startswith("已发送，记录表暂未更新"):
+                    draft.pop("error")
+                    put_record(db, "drafts", draft)
+            return {"updated": len(names)}
+        if action == "mail.template":
+            return _save_template(db, data)
+        if action == "mail.finalize":
+            return _finalize(db, data)
         if action == "mail.prepare":
             return _prepare(db, data)
         if action == "mail.update":
             return _edit(db, data)
+        if action == "mail.attachments":
+            return _set_attachments(db, data)
         if action == "mail.review":
             batch, _, version = _batch(db, data.get("draft_ids"))
             review = put_record(db, "mail_reviews", {"draft_ids": data["draft_ids"], "version": version})
@@ -369,4 +490,9 @@ def handle(action, data):
         raise ValueError("不支持的邮件操作")
 
 
-handle_web = handle
+def handle_web(action, data):
+    if action == "mail.check":
+        raise ValueError("请从本机命令行运行邮件配置检查")
+    if action == "mail.template" and "letter" in data:
+        raise ValueError("请从本机命令行提交套磁信写作任务")
+    return handle(action, data)

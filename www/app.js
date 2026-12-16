@@ -2,8 +2,8 @@ import {mail} from './mail.js'
 import {faculty} from './faculty.js'
 import {contacts,compare} from './contacts.js'
 import {explore} from './explore.js'
-import {actions, api, html, icon, show, main, state, notice, dialog} from './ui.js'
-import {profile} from './profile.js'
+import {actions, api, ConnectionError, html, icon, show, main, state, replaceState, dialog} from './ui.js'
+import {profile, projectReminder} from './profile.js'
 
 const pages = {home:['概览', overview], profile:['个人档案', profile], explore:["研究探索", explore], faculty:['导师名单',faculty], mail:['材料与邮件',mail], contacts:["面试跟进", contacts], compare:["课题组对比", compare]}
 
@@ -22,6 +22,7 @@ function overview() {
   return html`<header class="split"><h1>工作概览</h1>
     <span class="today">${icon('contacts')} ${new Date().toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'})}</span>
     </header>
+    ${projectReminder()}
     <div class="hero">
       <div class="intro"><div class="eyebrow">FIND AN ADVISOR</div>
       <h2>${started ? '你好'+(p.name ? '，'+p.name : '') : '从一份档案开始'}</h2>
@@ -70,20 +71,26 @@ function renderMenu(route) {
   const current = nav.querySelector('[aria-current=page]')
   nav.scrollLeft = current.offsetLeft + current.offsetWidth/2 - nav.offsetWidth/2
 }
+actions.reload = () => location.reload()
 actions.refresh = async () => {
   const hash = location.hash.slice(1)
   const route = Object.hasOwn(pages, hash) ? hash : 'home'
+  const [title, render] = pages[route]
   try {
-    Object.assign(state, await api())
+    const snapshot = await api()
     if (location.hash.slice(1) !== hash) return
+    replaceState(snapshot)
     renderMenu(route)
-    const [title, render] = pages[route]
     document.title = title + ' · 寻师手册'
     const content = await render()
-    if (content) show(main, content)
+    if (content && location.hash.slice(1) === hash) show(main, content)
   } catch (err) {
-    notice(err.message, true)
-    show(main, html`<h2>暂时无法读取数据</h2><p>请确认本地服务仍在运行。</p><button data-action="refresh">重新连接</button>`)
+    if (location.hash.slice(1) !== hash) return
+    if (err instanceof ConnectionError) {
+      show(main, html`<h2>无法连接本地服务</h2><p>请确认本地服务仍在运行。</p><button data-action="refresh">重新连接</button>`)
+    } else {
+      show(main, html`<h2>暂时无法显示「${title}」</h2><p>请重新加载页面。若仍无法显示，请重启面板。</p><button data-action="reload">重新加载</button>`)
+    }
   }
 }
 window.onhashchange = () => {

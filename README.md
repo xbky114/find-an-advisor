@@ -1,27 +1,40 @@
 # 寻师手册 · Find an Advisor
 
-给想体验科研、找导师或比较课题组的本科生。和助手对话，或者自己打开本地面板，都能用同一份记录。**已有环境的 Windows 用户，双击 [advisor.cmd](advisor.cmd) 即可打开面板**，无需先启动 Agent。保留命令窗口，按 Ctrl+C 停止服务。窗口里会显示本次地址，可手动复制到浏览器。
+给想体验科研、找导师或比较课题组的本科生。和助手对话，或者自己打开本地面板，都能用同一份记录。**从你放申请资料的文件夹调用 [advisor.cmd](advisor.cmd) 的完整路径即可打开面板**，无需先启动 Agent。保留命令窗口，按 Ctrl+C 停止服务。窗口里会显示本次地址，可手动复制到浏览器。
 
 ## 从现在想做的事开始
 
-将整个目录放在 Agent 的技能目录下，例如 `~/.agents/skills/find-an-advisor/`，保留 [SKILL.md](SKILL.md)、子目录及资源。让支持本地技能的 Agent 加载 `find-an-advisor`，也可直接指向该入口文件。第一次可以给旧简历、项目材料、成绩单、个人主页，或只用几句话介绍自己。对话例子如下。
+通过安装入口将本技能装到 Agent 的技能目录下，例如 `~/.agents/skills/find-an-advisor/`，保留 [SKILL.md](SKILL.md)、子目录及资源。让支持本地技能的 Agent 加载 `find-an-advisor`，也可直接指向该入口文件。第一次可以给旧简历、项目材料、成绩单、个人主页，或只用几句话介绍自己。对话例子如下。
 
 | 可以这样说 | 你会得到什么 |
 |---|---|
+| “陪我聊聊，我选课题组时到底在意什么？” | 可以单独做[偏好探索](references/preferences.md)，从你关心的一件事聊起，也能翻出以前的科研体验举例。无需简历，没想清楚的可以留着。 |
 | “这是我去年的简历。我现在大三了。” | [档案](references/profile.md)里更新有依据的经历，旧的申请目标不会触发新任务。 |
-| “我对机器人控制有兴趣，给我一次半小时的体验，计算你帮我做。” | [研究探索](references/explorer.md)提供可核查的材料、长期工作节奏、可选择的操作、可选实操和复盘。中途能暂停。 |
+| “我想体验光计算，先从我熟悉的代码开始。” | [研究探索](references/explorer.md)会把建模和硬件测量等工作串起来。每做完一件事，都可以聊聊感受，也可以直接继续或暂停。 |
 | “帮我找清华大学做类脑计算的老师。” | [导师名单](references/discovery.md)按院系汇总，能看命中、未命中、信息不足、原始证据和未覆盖范围。 |
 | “帮我做英文 CV，再按项目原图做三页科研汇报，最后一页讲失败案例。” | [材料流程](references/materials.md)使用已有事实和原始要求，交付可打开的文件。 |
-| “给本次命中者写套磁信，去掉我已联系的两位，只生成草稿。” | [材料与邮件](references/mail.md)逐封编辑、批量审核。确认发送前不会投递。 |
+| “想给这批导师发邮件，咨询暑期科研机会。” | [材料与邮件](references/mail.md)先给你一封模板。讨论、修改并定稿后，按名单生成群发数据，供逐封审核。 |
+| “帮我给寻师手册配置 QQ 邮箱，检查能否发信。” | [邮件 MCP 配置与检查](references/mail-setup.md)会引导你在本机输入授权码，检查账户、发信权限和收件范围，无需发测试邮件。 |
 | “导师约我聊聊项目。先模拟面试，再列我需要了解的事。” | [面试跟进](references/interview.md)记录安排、练习回答。面板按自定义维度对比不同来源与未知项，由你自己决定。 |
 
 **找导师只需学校和方向，可一次多选。** 即使有简历，初筛也只看研究内容。额外调查由你指定对象和范围。面板默认按院系列出命中者，切换到全部可复查其他老师。点姓名查看每个方向的理由、原文链接或资料缺口。个人主页优先打开经核实的本人学术主页，其次是院系教师详情页。只有目录时单独注明。修改某个字段后，更新资料仍保留该项修改和收藏，撤销修改可恢复最新资料。
 
-面板可编辑档案、经历、偏好、兴趣和体验，浏览与修正名单、重新匹配、新建或审核邮件、登记回信与交流记录。对话更新后点“刷新数据”。实际查网站、全员语义复核、执行研究体验、制作个性化材料和模拟面试需要具备相应能力的 Agent。独立面板中的重新匹配只做本地预筛。新建草稿默认用通用正文，编辑时可套用给该导师写的信，仍需逐封核对。
+面板可编辑档案、经历、偏好、兴趣和体验，浏览与修正名单、重新匹配、修改邮件模板、审核草稿、登记回信与交流记录。对话更新后点“刷新数据”。实际查网站、全员语义复核、执行研究体验、制作个性化材料和模拟面试需要具备相应能力的 Agent。独立面板中的重新匹配只做本地预筛。
+
+个人档案里可以查看和修改资料、经历和偏好。研究探索里可以改进度、记感受。单次体验不会自动改变偏好。材料出处和体验过程保存在本机，方便助手核对或续做。在「材料与邮件」点文件名下载成品，或复制本地路径。
+
+**核对项目经历。** 概览和个人档案会提醒你还有几段经历待确认。在「个人档案 → 项目与经历」里，可以先修改内容，再点「确认经历」，也可以撤销确认。制作简历、套磁信或科研汇报前，助手会先请你核对仍待确认的经历。选择本次跳过不会改变档案，下次制作时还会提醒。
+
+## 准备发邮件
+
+1. 说明这次想发什么邮件。还没选好导师，也可以先写。
+2. 助手根据你的经历和目标写出一封完整的[模板邮件](references/email-template.md)。你可以要求缩短篇幅、调整语气、增删经历或更换附件。
+3. 确认最新版后定稿。面板也能在「材料与邮件 → 新建邮件模板」里保存、修改和定稿。改动已定稿的内容后，需要重新确认新版。
+4. 按本次名单生成群发数据。每位收件人有一封独立的待审草稿，自动添加称谓，标出邮箱缺失、重复等问题。**定稿和生成数据都不会发送邮件。** 真正投递前要逐封审核，再确认这一批。
 
 ## 准备环境
 
-只查导师和使用面板时，在 Python 3.12 环境安装 `python -m pip install requests beautifulsoup4 playwright`，动态网页另需下面的浏览器。此流程无需安装第三方技能。需要兼容 Excel 时再[按需导出](references/discovery.md#按需导出兼容-excel)，缺邮箱等受限记录仍保留在面板。
+查导师需要 requests、beautifulsoup4 和 playwright。首次安装本技能时，安装程序一次性询问附带的三个技能要仅供本技能使用，还是安装到用户全局技能目录。
 
 完整流程用 Python 3.12，以下安装命令在本目录执行。已有 `find-an-advisor` 环境时跳过创建。仅使用档案和本地面板可用 Python 3.11+ 标准库启动。需要重新匹配、浏览器采集、材料或邮件服务时使用完整环境。
 
@@ -29,15 +42,38 @@
 conda create -n find-an-advisor python=3.12 pip
 conda activate find-an-advisor
 python -m pip install -r requirements.txt
-python -m advisor.upstreams install
-python -m advisor context
+python install.py
 ```
 
-没有 Conda 时可用 `python -m venv .venv` 创建环境，激活后执行后三条。Windows 对应 `.\.venv\Scripts\Activate.ps1`，macOS 和 Linux 用 `source .venv/bin/activate`。完整依赖见 [requirements.txt](requirements.txt)，其中包含[材料依赖](third_party/requirements.txt)。
+没有 Conda 时可用 `python -m venv .venv` 创建环境，激活后执行安装依赖和安装技能两条命令。Windows 对应 `.\.venv\Scripts\Activate.ps1`，macOS 和 Linux 用 `source .venv/bin/activate`。完整依赖见 [requirements.txt](requirements.txt)，其中包含[材料依赖](third_party/requirements.txt)。
 
-- **第三方技能。** 四个固定版本的源码包随目录提供，首次安装还需联网下载并校验 PPT Master。离线 ZIP 安装、可选依赖、字体和许可证见[来源清单](third_party/README.md)。安装或查询来源不会执行写作或发信。执行相应任务时助手才打开上游入口和资料、调用对应脚本。`python -m advisor.upstreams refresh` 可更新 GitHub Star 统计。
+- **第三方技能。** 简历、PPT Master 和模拟面试的固定版本均在安装包内，无需启动时联网下载。安装者已明确范围时可传 `--scope local` 或 `--scope global`。可选依赖、字体和许可证见[来源清单](third_party/README.md)。
+- **简历。** [cv-skill](references/materials.md#中英文简历) 使用 XeLaTeX 制作 1 至 2 页中英文简历，默认交付 PDF。可编辑的源文件保留在本机，需要时可向助手索取。制作和运行完整测试前先[检查编译环境](third_party/README.md#简历环境)。已有 DOCX 或 PDF 简历仍可直接登记为附件。
+- **套磁信。** 只写信时交付 TXT。需要群发时，按[模板定稿流程](references/mail.md)生成本批独立草稿。
+- **群发附件。** 在「材料与邮件」上传简历、成绩单等文件。编辑模板时为整批勾选一次，默认不附文件。已有草稿可勾选后点「统一设置附件」，一起替换或清空，并重新审核。
 - **浏览器。** 动态目录需要 Playwright。Windows 有 Edge 时可直接使用。其他环境运行 `python -m playwright install chromium`。网站限制、不可达页面和无法确定的总数都会影响覆盖情况，先看报告中的具体缺口。
-- **发信。** 默认不配置账户，可以导出可编辑的 `.eml`。需要投递时按[本机邮件说明](references/mail.md#选配本机邮件服务)单独配置服务并从同一环境重启面板。服务端通过 uvx 隔离运行。密码或授权码只在服务自己的账户界面输入。面板不自动读信。
+- **发信。** 只导出可编辑的 `.eml` 无需邮箱。需要发信时按[邮件 MCP 配置与检查](references/mail-setup.md)操作，密码或授权码只在服务自己的本机管理页输入。已有账户的 Enable sending 灰色且未勾选时，先在 More 中暂停账户。用 `python -m advisor mail.check` 核对本地配置，从同一环境重启面板。默认不登录 SMTP，不读信、不发信。
+
+## 工作目录
+
+打开哪个文件夹，默认就在哪个文件夹下保存数据库和产物。以打开 `D:\申请` 为例，制作简历后路径是 `D:\申请\CV\中文简历_20261216\output\resume.pdf`。新任务只创建用到的目录。
+
+```text
+申请/
+├── advisor.sqlite3
+├── advisors_info/清华大学-类脑计算_20261216.html
+├── CV/中文简历_20261216/            # input、work、output
+├── PPT/类脑计算汇报_20261216/       # PPT Master 项目，成品在 exports
+├── email_drafts/20261216/
+│   ├── 模板.txt
+│   ├── 附件/
+│   ├── 记录表.csv                    # 姓名、院系、邮箱，仅记录已发
+│   └── 导出/                         # 按需生成的 .eml
+├── 附件库/                           # 另行登记的成绩单等
+└── experience/光学衍射_20261216/
+```
+
+同日新邮件批次依次为 `20261216_2`、`20261216_3`。编辑和发信记录同步见[邮件手册](references/mail.md#本地文件)。重新进入旧工作区时，直接打开原来存放 `advisor.sqlite3` 的文件夹。不同目录的记录相互独立。
 
 ## 选定解释器和数据库
 
@@ -45,14 +81,15 @@ Windows 的 `advisor.cmd` 优先用环境变量 `FAA_PYTHON` 指定的完整路�
 
 ```powershell
 $env:FAA_PYTHON = 'D:\minicondae\envs\find-an-advisor\python.exe'
-.\advisor.cmd context
-.\advisor.cmd
+$faa = Join-Path $HOME '.agents\skills\find-an-advisor\advisor.cmd'
+& $faa context
+& $faa
 ```
 
-其他系统在专用环境运行 `python run.py`。交互式启动时自动尝试打开浏览器，使用系统分配的本机端口。也可固定地址运行 `python -m advisor serve --port 8765`，手动打开 [本地面板](http://127.0.0.1:8765/)。从其他目录调用时用 `python "/实际技能目录/run.py" context` 或 `& '实际技能目录\advisor.cmd' context`，所有操作见[本地命令说明](references/core.md)。
+其他系统请在工作目录使用专用解释器运行 `python "/实际技能目录/run.py"`。交互式启动时自动尝试打开浏览器，使用系统分配的本机端口。也可固定地址运行 `python "/实际技能目录/run.py" serve --port 8765`，手动打开 [本地面板](http://127.0.0.1:8765/)。从其他目录调用时用 `python "/实际技能目录/run.py" context` 或 `& '实际技能目录\advisor.cmd' context`，所有操作见[本地命令说明](references/core.md)。
 
-- 默认数据库 `~/.find-an-advisor/advisor.sqlite3`，材料和导出邮件在数据库同级的 `materials` 和 `outbox`。技能缓存默认 `~/.cache/find-an-advisor`，可用 `FAA_SKILLS` 指定。查看或备份个人资料时注意同级目录中的副本及附件。
-- 多人使用时各用私有目录，用 `FAA_DB` 指向自己的绝对文件路径。要让双击和 Agent 一致，在 Windows 用户环境变量中设置后重新启动相关程序。临时在一个 PowerShell 中设置的变量只传给该窗口启动的进程。如果记录不一致，先检查当前用户和路径，再刷新页面。
+- 默认数据库为当前工作目录的 `advisor.sqlite3`。备份时保留整个工作目录，数据库中的材料记录引用本机路径。
+- 显式指定 `FAA_DB` 可使用其他 SQLite 文件，此时其父目录为数据工作区。面板与 Agent 要使用同一目录和相同环境设置。若要随打开的项目切换，请勿全局固定这个变量。
 - 数据在本机明文保存。服务只监听 `127.0.0.1`，本机其他进程可能访问。只在可信设备使用，结束后关闭服务。资料、凭据和真实往来勿提交仓库。联网检索、模型处理或发送邮件时只使用该任务获准使用的信息。
 
 ## 验收

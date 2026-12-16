@@ -13,7 +13,12 @@ mailbox = Path(sys.argv[1])
 
 @server.tool()
 def list_available_accounts() -> list[dict]:
-    return [{"account_name": "controlled", "can_send": True}]
+    return [{"account_name": "controlled", "email_address": "student@example.org", "can_send": True}]
+
+
+@server.tool()
+def list_allowed_recipients() -> list[str]:
+    return ["*@example.org"]
 
 
 @server.tool(structured_output=False)

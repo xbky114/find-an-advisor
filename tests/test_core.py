@@ -212,7 +212,7 @@ class LocalPanel(unittest.TestCase):
         else:
             headers.setdefault("Content-Type", "application/json")
             headers.setdefault("Origin", "http://" + self.host)
-            client.request("POST", path, json.dumps(payload), headers)
+            client.request("POST", path, payload if isinstance(payload, bytes) else json.dumps(payload), headers)
         response = client.getresponse()
         return response.status, response.read()
 
@@ -225,6 +225,60 @@ class LocalPanel(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(run("context", {})["profile"]["grade"], "大二")
 
+    def test_panel_excludes_internal_records_on_read_and_after_edits(self):
+        evidence = "private-record"
+        course = {"name":"控制原理", "source":evidence}
+        project = {"name":"测量", "source":evidence, "contribution":{"text":"读数", "file":evidence}}
+        profile = run("profile.update", {"source":evidence, "courses":[course], "projects":[project]})
+        trial = run("experience.update", {"direction":"观测", "plan":evidence, "sources":[evidence],
+                                           "steps":[{"feedback":evidence}], "extra":evidence})
+        pref = run("preference.update", {"dimension":"出勤", "source":evidence, "condition":"每周三天"})
+        contact = run("contact.update", {"name":"王老师"})
+        note = run("note.update", {"contact_id":contact["id"], "dimension":"出勤", "source":"导师",
+                                   "kind":"intention", "text":evidence})
+        run("note.update", {"id":note["id"], "text":"每周两天"})
+        for action, data in (
+            ("context", {}), ("state", {}), ("profile.update", {"grade":"大三"}),
+            ("experience.update", {"id":trial["id"], "reflection":"试过了"}),
+            ("preference.update", {"id":pref["id"], "confirmed":True}),
+            ("compare", {}), ("interview.prepare", {"contact_id":contact["id"]}),
+        ):
+            with self.subTest(action=action):
+                status, body = self.request("/api", {"action":action, "data":data})
+                self.assertEqual(status, 200)
+                self.assertNotIn(evidence.encode(), body)
+        view = json.loads(self.request("/api/state")[1])["profile"]
+        self.assertEqual(view["courses"], ["控制原理"])
+        self.assertEqual(view["projects"][0]["contribution"], "读数")
+        self.assertEqual(self.request("/api", {"action":"profile.update","data":{"projects":[]}})[0],400)
+        for revision, expected in ((profile["updated_at"], 400), (view["updated_at"], 200)):
+            status, body = self.request("/api", {"action":"project.update", "data":{
+                "expected_updated_at":revision, "index":0, "period":"暑假"}})
+            self.assertEqual(status, expected)
+            self.assertNotIn(evidence.encode(), body)
+        self.assertEqual(run("context", {})["profile"]["projects"], [{**project, "period":"暑假"}])
+
+    def test_download_only_registered_final_files_inside_materials(self):
+        from contextlib import closing
+        from advisor.core import connect, database_path, put_record
+        root = database_path().parent / "materials"
+        root.mkdir()
+        for file in (root/"简历.pdf", root/"resume.tex", root/"resume.cls", root.parent/"outside.pdf"):
+            file.write_bytes(b"test")
+            with closing(connect()) as db, db:
+                row = put_record(db, "materials", {"kind":"cv", "path":str(file), "tex_path":"private.tex",
+                                                    "class_path":"private.cls"})
+            url = "/api/materials/" + row["id"]
+            self.assertEqual(self.request(url, Origin="https://example.org")[0],403)
+            if file.name == "简历.pdf":
+                self.assertEqual(self.request(url),(200,b"test"))
+            else:
+                self.assertEqual(self.request(url)[0],404)
+        self.assertEqual(self.request("/api/materials/resume.tex")[0],404)
+        body = self.request("/api/state")[1]
+        for text in (b"private.", b".tex", b".cls"):
+            self.assertNotIn(text, body)
+
     def test_cross_origin_and_non_json_forms_cannot_change_student_data(self):
         update = {"action": "profile.update", "data": {"name": "forged"}}
         self.assertEqual(self.request("/api", update, Origin="https://example.org")[0], 403)
@@ -233,6 +287,33 @@ class LocalPanel(unittest.TestCase):
         self.assertEqual(self.request("/api", {"action": "materials.create"})[0], 403)
         self.assertEqual(self.request("/api", {"action": "discovery.crawl"})[0], 403)
         self.assertEqual(run("context", {})["profile"], {})
+
+    def test_uploads_accept_only_same_origin_file_bytes_and_plain_filenames(self):
+        from io import BytesIO
+        from urllib.parse import quote
+        from PIL import Image
+
+        file = BytesIO()
+        Image.new("RGB", (2, 2)).save(file, format="PNG")
+        headers = {"Content-Type": "application/octet-stream", "X-Attachment-Kind": "transcript",
+                   "X-Attachment-Name": quote("成绩单.png")}
+        url = "/api/attachments"
+        for name in ("../outside.png", r"..\outside.png", "C:/path/file.png", "NUL.png", "f:extra.png",
+                     "x\r\n.png", "renamed.pdf", "renamed.jpg", "x.exe"):
+            with self.subTest(name=name):
+                bad = {**headers, "X-Attachment-Name": quote(name, safe="")}
+                self.assertEqual(self.request(url, file.getvalue(), **bad)[0], 400)
+        self.assertEqual(self.request(url, file.getvalue(), Origin="https://example.org", **headers)[0], 403)
+        self.assertEqual(self.request(url, file.getvalue(), **{**headers, "X-Attachment-Kind": "letter"})[0], 400)
+        self.assertEqual(self.request(url, {"path": "secret.png"})[0], 415)
+        self.assertEqual(self.request("/api", {"action": "materials.register", "data": {"path": "secret.png"}})[0], 403)
+        self.assertEqual(self.request(url, b"", **headers)[0], 413)
+        self.assertEqual(run("state", {})["materials"], [])
+        status, body = self.request(url, file.getvalue(), **headers)
+        self.assertEqual(status, 200)
+        stored = Path(json.loads(body)["path"])
+        self.assertEqual(stored.name, "成绩单.png")
+        self.assertEqual(stored.read_bytes(), file.getvalue())
 
     def test_panel_serves_only_its_public_folder(self):
         self.assertEqual(self.request("/"), (200, "面板".encode()))

@@ -57,11 +57,24 @@ class Dashboard(unittest.TestCase):
         self.button("保存").click()
         expect(self.page.get_by_role("dialog")).to_have_count(0, timeout=2500)
 
+    def prepare_mail(self, **scope):
+        t = run("mail.template", {"subject": "科研咨询", "body": "您好！\n请问可以参与科研吗？"})
+        ref = {"template_id": t["id"], "revision": t["revision"]}
+        run("mail.finalize", {**ref, "confirm": True})
+        return run("mail.prepare", {**ref, **scope})["drafts"]
+
+    def finalize_and_select(self):
+        self.button("保存模板").click()
+        self.button("确认定稿").click()
+        self.button("选择收件人").click()
+
     def test_grade_correction_survives_reopening_without_other_actions(self):
         run("profile.update", {"name": "小林", "grade": "大二", "source": "旧简历"})
         self.page.goto(self.base)
         self.link("个人档案").click()
         self.button("编辑资料").click()
+        expect(self.page.locator('[name="source"]')).to_have_count(0)
+        expect(self.page.locator("main")).not_to_contain_text("旧简历")
         self.fill("年级", "大三")
         self.save()
         self.page.reload()
@@ -69,6 +82,65 @@ class Dashboard(unittest.TestCase):
         snapshot = run("state", {})
         self.assertEqual(snapshot["profile"]["source"], "旧简历")
         self.assertFalse(snapshot["teachers"] or snapshot["materials"] or snapshot["drafts"])
+
+    def test_project_confirmation_is_visible_reversible_and_specific_to_one_entry(self):
+        projects = [
+            {"name": "旧简历", "contribution": "整理数据"},
+            {"name": "树突模型", "source": "简历第 2 页", "confirmed": False,
+             "confirmation_reason": "请核对本人贡献", "notes": "保留原始记录"},
+            {"name": "初步推断", "inferred": True},
+            {"name": "已核对项目", "confirmed": True},
+        ]
+        run("profile.update", {"projects": projects})
+        self.page.goto(self.base)
+        expect(self.page.get_by_text("2 段经历待确认")).to_be_visible()
+        self.link("查看经历").click()
+        self.button("查看待确认经历").click()
+        card = self.page.get_by_role("article").filter(has_text="树突模型")
+        expect(card.get_by_text("待确认", exact=True)).to_be_visible()
+        expect(card).to_contain_text("请核对本人贡献")
+        expect(card).not_to_contain_text("简历第 2 页")
+        expect(self.page.get_by_text("可用于材料", exact=True)).to_have_count(1)
+        expect(self.page.get_by_text("已确认", exact=True)).to_have_count(1)
+        self.assertEqual(run("context", {})["profile"]["projects"], projects)
+        card.get_by_role("button", name="确认经历", exact=True).click()
+        expect(card.get_by_text("已确认", exact=True)).to_be_visible()
+        self.page.reload()
+        expect(card.get_by_text("已确认", exact=True)).to_be_visible()
+        expect(card).not_to_contain_text("请核对本人贡献")
+        after = run("context", {})["profile"]["projects"]
+        self.assertEqual(after[1]["notes"], projects[1]["notes"])
+        self.assertEqual(after[1]["source"], projects[1]["source"])
+        self.assertTrue(after[1]["confirmed"])
+        self.assertEqual(after[:1] + after[2:], projects[:1] + projects[2:])
+        self.page.set_viewport_size({"width": 390, "height": 844})
+        card.get_by_role("button", name="撤销确认").click()
+        expect(card.get_by_text("待确认", exact=True)).to_be_visible()
+        card.get_by_role("button", name="编辑经历").click()
+        expect(self.page.locator('[name="source"]')).to_have_count(0)
+        self.fill("本人贡献", "实验")
+        self.save()
+        expect(card.get_by_text("待确认", exact=True)).to_be_visible()
+        self.assertTrue(self.page.evaluate("document.body.scrollWidth <= innerWidth"))
+        card.get_by_role("button", name="确认经历", exact=True).click()
+        expect(card.get_by_text("已确认", exact=True)).to_be_visible()
+        self.button("确认经历").click()
+        expect(self.button("查看待确认经历")).to_have_count(0)
+        self.assertFalse(run("context", {})["profile"]["projects"][2].get("inferred"))
+        self.assertEqual(run("context", {})["profile"]["projects"][1]["source"], "简历第 2 页")
+        self.link("概览").click()
+        expect(self.page.get_by_role("heading", name="工作概览")).to_be_visible()
+        expect(self.link("查看经历")).to_have_count(0)
+
+    def test_project_confirmation_rejects_a_stale_panel(self):
+        run("profile.update", {"projects": [{"name": "建模", "confirmed": False}]})
+        self.page.goto(self.base + "#profile")
+        expect(self.button("确认经历")).to_be_visible()
+        latest = [{"name": "建模", "confirmed": False, "contribution": "更正后的贡献"}]
+        run("profile.update", {"projects": latest})
+        self.button("确认经历").click()
+        expect(self.page.locator("#notice")).to_contain_text("刷新")
+        self.assertEqual(run("context", {})["profile"]["projects"], latest)
 
     def test_new_student_on_mobile_records_project_and_attendance_exception(self):
         self.page.set_viewport_size({"width": 390, "height": 844})
@@ -102,15 +174,27 @@ class Dashboard(unittest.TestCase):
         self.save()
         self.button("记录体验").click()
         self.fill("自己的感受", "标定很费心")
-        self.fill("助手代劳", "安装驱动")
-        self.fill("暂未体验", "实机操作")
-        self.button("添加步骤").click()
-        self.fill("我的操作", "更换传感器")
-        self.fill("观察到的反馈", "噪声降低")
         self.save()
+        state = run("state", {})
+        experience, = state["experiences"]
+        self.assertEqual(experience["interest_id"], state["interests"][0]["id"])
+        private = {"plan":"核对配置", "cycle":"学期安排", "sources":["https://example.org/log"],
+                   "steps":[{"choice":"更换传感器", "feedback":"噪声降低"}],
+                   "delegated":"安装驱动", "omitted":"等待时间", "unknown":"实机操作", "next_step":"续做点"}
+        run("experience.update", {"id":experience["id"], **private})
         self.page.reload()
         expect(self.page.get_by_text("标定很费心")).to_be_visible()
-        expect(self.page.get_by_text("噪声降低")).to_be_visible()
+        expect(self.page.locator("main a")).to_have_count(0)
+        self.button("编辑体验").click()
+        for key in private:
+            expect(self.page.locator(f'dialog [name="{key}"]')).to_have_count(0)
+        for text in ("噪声降低", "核对配置", "续做点", "example.org", "添加步骤"):
+            expect(self.page.locator("body")).not_to_contain_text(text)
+        self.fill("自己的感受", "我想再试一次")
+        self.save()
+        expect(self.page.get_by_text("我想再试一次")).to_be_visible()
+        saved, = run("state", {})["experiences"]
+        self.assertEqual({k:saved[k] for k in private}, private)
         self.assertFalse(run("state", {})["preferences"])
 
     def test_follow_up_interview_and_compare_sources(self):
@@ -125,6 +209,9 @@ class Dashboard(unittest.TestCase):
         self.page.get_by_label("回复含义").select_option(label="正向回复")
         self.save()
         expect(self.page.get_by_text("跟进中", exact=True)).to_be_visible()
+        expect(self.page.get_by_text("来面试吧")).not_to_be_visible()
+        self.page.locator("summary").filter(has_text="查看回信").click()
+        expect(self.page.get_by_text("来面试吧")).to_be_visible()
         self.button("编辑安排").click()
         self.fill("面试时间", "2026-12-28T10:00")
         self.fill("下一步", "准备汇报")
@@ -169,6 +256,21 @@ class Dashboard(unittest.TestCase):
         expect(self.page.get_by_label("研究方向", exact=True)).to_have_value("")
         expect(self.page.get_by_label("判断依据", exact=True)).to_have_value("")
 
+    def test_coverage_groups_failed_pages_without_listing_visit_urls(self):
+        site = "https://faculty.example.org"
+        run("discovery.import", {"directions":["类脑计算"], "units":[{
+            "school":"科大", "department":"电子系", "url":site, "expected":2,
+            "snapshots":{site:'<a class="teacher" href="/a">王老师</a><a class="teacher" href="/b">林老师</a>'},
+        }]})
+        self.page.goto(self.base + "#faculty")
+        self.button("覆盖报告").click()
+        report = self.page.get_by_role("dialog")
+        expect(report).to_contain_text("未完成")
+        expect(report).to_contain_text("2 项访问失败")
+        expect(report).to_contain_text("尚未访问或导入（2 处）")
+        expect(report).not_to_contain_text(site)
+        self.assertEqual(len(run("state", {})["coverage"][0]["failures"]),2)
+
     def test_reviewed_directions_show_separate_decisions_quotes_and_gaps(self):
         site = "https://faculty.example.org"
         profile = site + "/wang"
@@ -209,9 +311,10 @@ class Dashboard(unittest.TestCase):
             judgment = detail.get_by_role("article", name=direction, exact=True)
             expect(judgment.get_by_text(decision, exact=True)).to_be_visible()
             expect(judgment).to_contain_text(reason)
-            if decision != "信息不足":
-                expect(judgment).to_contain_text("神经形态芯片")
-                expect(judgment.get_by_role("link")).to_have_attribute("href", profile)
+        expect(detail.get_by_role("link")).to_have_count(0)
+        detail.get_by_text("查看原文",exact=True).click()
+        expect(detail.get_by_role("link")).to_have_attribute("href", profile)
+        expect(detail.get_by_text("“"+quote+"”",exact=True)).to_have_count(1)
 
     def test_directory_sources_are_labeled_and_untrusted_links_stay_inert(self):
         listing = "https://school.example.org/faculty"
@@ -247,7 +350,8 @@ class Dashboard(unittest.TestCase):
                        research="神经形态芯片", homepage=profile, pending=[],
                        curated={"research":"神经形态芯片", "research_source":profile,
                                 "research_quote":"研究方向：神经形态芯片", "homepage":""})
-        self.page.route("**/api/state", lambda route: route.fulfill(json=snapshot))
+        from advisor.panel import panel_result
+        self.page.route("**/api/state", lambda route: route.fulfill(json=panel_result("state",snapshot)))
         self.page.goto(self.base + "#faculty")
         row = self.page.get_by_role("row").filter(has_text="秦老师")
         expect(row).to_contain_text("old@example.org")
@@ -258,7 +362,8 @@ class Dashboard(unittest.TestCase):
         expect(detail).to_contain_text("来源不明")
         expect(detail).not_to_contain_text("人工修改")
         expect(detail).to_contain_text("研究方向：神经形态芯片")
-        expect(detail.get_by_role("link", name="查看原文")).to_have_attribute("href", profile)
+        detail.get_by_text("查看原文",exact=True).click()
+        expect(detail.get_by_role("link", name="院系详情页")).to_have_attribute("href", profile)
 
     def test_roster_and_coverage_distinguish_confirmed_homepage_from_profile_fallback(self):
         listing = "https://example.org/people"
@@ -292,10 +397,14 @@ class Dashboard(unittest.TestCase):
         expect(table).to_contain_text("神经形态芯片、低功耗存储")
         self.button("吴老师").click()
         detail = self.page.get_by_role("dialog")
-        expect(detail.get_by_role("link", name=profile_a, exact=True).first).to_have_attribute("href", profile_a)
-        expect(detail).to_contain_text("访问成功")
+        expect(detail).not_to_contain_text("访问成功")
+        expect(detail).not_to_contain_text(lab)
+        detail.get_by_text("查看原文",exact=True).click()
+        expect(detail.get_by_role("link", name="院系详情页")).to_have_attribute("href", profile_a)
+        expect(detail.get_by_role("link", name="独立主页")).to_have_attribute("href", person)
         self.page.keyboard.press("Escape")
         self.button("覆盖报告").click()
+        expect(detail.locator("a")).to_have_count(0)
         expect(detail).to_contain_text("院系详情页成功 2")
         expect(detail).to_contain_text("独立主页已确认 1")
 
@@ -404,6 +513,52 @@ class Dashboard(unittest.TestCase):
         self.link("查看安排").click()
         expect(self.button("编辑安排")).to_be_visible()
 
+    def test_mail_opens_on_an_older_running_server_without_templates_or_downloads(self):
+        snapshot = run("state", {})
+        del snapshot["mail_templates"]
+        snapshot["materials"] = [{"kind":"cv", "id":"cv", "path":"cv/resume.pdf",
+                                  "tex_path":"private.tex", "class_path":"private.cls"}]
+        self.page.route("**/api/state", lambda route: route.fulfill(json=snapshot))
+        self.page.goto(self.base)
+        self.link("材料与邮件").click()
+        main = self.page.get_by_role("main")
+        expect(main.get_by_role("heading", name="材料与邮件")).to_be_visible()
+        expect(main).not_to_contain_text("暂时无法读取数据")
+        expect(main).to_contain_text("resume.pdf")
+        expect(main).not_to_contain_text("private.")
+        expect(self.button("复制路径")).to_have_attribute("data-key", "cv/resume.pdf")
+        expect(main.locator("a[download]")).to_have_count(0)
+        expect(self.button("新建邮件模板")).to_have_count(0)
+        expect(self.button("上传附件")).to_have_count(0)
+        snapshot["drafts"] = [{"id":"d", "teacher_id":"t", "status":"draft", "attachments":["cv"],
+                               "subject":"暑期科研", "body":"你好", "to":"t@example.org"}]
+        self.button("刷新数据").click()
+        expect(main).to_contain_text("暑期科研")
+        expect(self.button("统一审核")).to_have_count(0)
+        self.page.unroute("**/api/state")
+        self.button("刷新数据").click()
+        expect(self.button("新建邮件模板")).to_be_visible()
+        expect(self.button("上传附件")).to_be_visible()
+        expect(main).not_to_contain_text("暑期科研")
+
+    def test_render_failure_is_distinct_from_service_being_offline(self):
+        self.page.route("**/mail.js", lambda route: route.fulfill(
+            content_type="text/javascript", body="export function mail() { throw new TypeError('render error') }"))
+        self.page.goto(self.base)
+        self.link("材料与邮件").click()
+        main = self.page.get_by_role("main")
+        expect(main).to_contain_text("暂时无法显示")
+        expect(main).not_to_contain_text("请确认本地服务仍在运行")
+        self.page.unroute("**/mail.js")
+        self.button("重新加载").click()
+        expect(self.button("新建邮件模板")).to_be_visible()
+        self.page.route("**/api/state", lambda route: route.abort())
+        self.button("刷新数据").click()
+        expect(self.button("重新连接")).to_be_visible()
+        self.page.unroute("**/api/state")
+        self.button("重新连接").click()
+        expect(self.button("新建邮件模板")).to_be_visible()
+
     def test_review_only_selected_drafts_correct_and_export_without_sending(self):
         self.enterContext(patch.dict(os.environ, FAA_MAIL_MCP=""))
         run("profile.update", {"name":"小岑"})
@@ -411,10 +566,19 @@ class Dashboard(unittest.TestCase):
             run("discovery.add", {"name":name, "email":address, "match":"hit"})
         self.page.goto(self.base)
         self.link("材料与邮件").click()
-        self.button("新建草稿").click()
+        self.button("新建邮件模板").click()
+        self.fill("主题", "咨询暑期科研")
+        self.button("保存模板").click()
+        expect(self.button("继续修改")).to_be_visible()
+        expect(self.button("选择收件人")).to_have_count(0)
+        self.page.reload()
+        self.button("继续修改").click()
+        self.fill("通用正文", "您好！\n我希望暑期参与研究。\n小岑")
+        self.finalize_and_select()
+        self.assertEqual(run("state", {})["drafts"], [])
         expect(self.page.get_by_role("checkbox", checked=True)).to_have_count(3)
         self.page.get_by_role("checkbox",name="王方").uncheck()
-        self.button("生成草稿").click()
+        self.button("生成群发数据").click()
         expect(self.page.get_by_text("邮箱缺失",exact=False).first).to_be_visible()
         self.button("编辑许青的草稿").click()
         self.fill("主题", "关于科研项目")
@@ -422,7 +586,9 @@ class Dashboard(unittest.TestCase):
         self.button("统一审核").click()
         review = self.page.get_by_role("dialog")
         expect(review).to_contain_text("关于科研项目")
-        expect(review).to_contain_text("许青老师您好")
+        expect(review).to_contain_text("尊敬的许青老师：")
+        expect(review).to_contain_text("我希望暑期参与研究。")
+        expect(review).to_contain_text("咨询暑期科研")
         drafts = run("state", {})["drafts"]
         self.assertEqual(len(drafts),2)
         self.assertFalse(any(d.get("export_path") for d in drafts))
@@ -449,18 +615,121 @@ class Dashboard(unittest.TestCase):
         self.save()
         expect(self.page.get_by_role("main")).to_contain_text("实验记录")
 
+    def test_upload_and_set_shared_attachments_once_for_only_the_selected_drafts(self):
+        from io import BytesIO
+        from pypdf import PdfWriter
+
+        self.enterContext(patch.dict(os.environ, FAA_MAIL_MCP=""))
+        for name, address in (("许青", "xu@example.org"), ("王方", "wang@example.org")):
+            run("discovery.add", {"name": name, "email": address, "match": "hit"})
+        brief = run("materials.create", {"kind": "letter"})
+        run("materials.create", {"task_id": brief["task_id"], "result": {
+            "subject": "请教研究方法", "body": "您好！\n想请教您如何入门。"}})
+        raw = BytesIO()
+        pdf = PdfWriter()
+        pdf.add_blank_page(width=595, height=842)
+        pdf.write(raw)
+        self.page.goto(self.base + "#mail")
+        dialog = self.page.get_by_role("dialog")
+        file = dialog.get_by_label("本地文件", exact=True)
+        self.button("上传附件").click()
+        dialog.get_by_label("附件类型").select_option("transcript")
+        file.set_input_files({"name": "我的成绩单.pdf", "mimeType": "application/pdf", "buffer": raw.getvalue()})
+        self.button("保存到本机").click()
+        expect(dialog).not_to_be_visible()
+        self.button("新建邮件模板").click()
+        expect(dialog.get_by_role("checkbox", name="套用每位导师")).to_have_count(0)
+        dialog.get_by_text("添加本地附件", exact=True).click()
+        file.set_input_files({"name": "CV.pdf", "mimeType": "application/pdf", "buffer": raw.getvalue()})
+        self.button("保存并勾选").click()
+        expect(dialog.get_by_role("checkbox", name="简历 CV.pdf")).to_be_checked()
+        expect(dialog.get_by_role("checkbox", name="成绩单 我的成绩单.pdf")).not_to_be_checked()
+        self.finalize_and_select()
+        self.button("生成群发数据").click()
+        expect(dialog).not_to_be_visible()
+        state = run("state", {})
+        files = {m["kind"]: m["id"] for m in state["materials"]}
+        self.assertEqual(len(state["drafts"]), 2)
+        for draft in state["drafts"]:
+            self.assertEqual(draft["attachments"], [files["cv"]])
+            self.assertNotEqual(draft["subject"], "请教研究方法")
+            self.assertNotIn("想请教您如何入门", draft["body"])
+        self.button("编辑许青的草稿").click()
+        expect(dialog.get_by_role("button", name="套用这封信")).to_have_count(0)
+        self.button("取消").click()
+        self.button("统一审核").click()
+        expect(dialog).to_contain_text("本批次随信附件 · CV.pdf")
+        expect(dialog).not_to_contain_text("我的成绩单.pdf")
+        self.button("取消").click()
+        self.button("统一设置附件").click()
+        dialog.get_by_role("checkbox", name="成绩单 我的成绩单.pdf").check()
+        self.button("应用到所选草稿").click()
+        expect(dialog).not_to_be_visible()
+        for draft in run("state", {})["drafts"]:
+            self.assertCountEqual(draft["attachments"], [files["cv"], files["transcript"]])
+        self.page.get_by_role("checkbox", name="选中王方的草稿").uncheck()
+        self.button("统一设置附件").click()
+        self.button("不附文件").click()
+        self.button("应用到所选草稿").click()
+        expect(dialog).not_to_be_visible()
+        self.assertEqual([len(d["attachments"]) for d in run("state", {})["drafts"]], [0, 2])
+        self.button("新建邮件模板").click()
+        expect(dialog.locator('[name=attachments]:checked')).to_have_count(0)
+        self.finalize_and_select()
+        dialog.get_by_role("checkbox", name="许青").uncheck()
+        self.button("生成群发数据").click()
+        expect(dialog).not_to_be_visible()
+        self.page.reload()
+        expect(self.page.locator('[name=drafts]:checked')).to_have_count(1)
+        self.button("统一设置附件").click()
+        dialog.get_by_role("checkbox", name="简历 CV.pdf").check()
+        self.button("应用到所选草稿").click()
+        expect(dialog).not_to_be_visible()
+        self.assertEqual([len(d["attachments"]) for d in run("state", {})["drafts"]], [0, 2, 1])
+
+    def test_cv_only_shows_the_downloadable_pdf_and_offers_it_as_attachment(self):
+        from contextlib import closing
+        from advisor.core import connect, put_record, database_path
+
+        folder = database_path().parent / "materials" / "version1"
+        folder.mkdir(parents=True)
+        pdf = folder / "resume.pdf"
+        pdf.write_bytes(b"%PDF-test")
+        with closing(connect()) as db, db:
+            put_record(db, "materials", {"kind": "cv", "path": str(pdf), "language": "zh",
+                                         "tex_path": "resume.tex", "class_path": "common/resume.cls"})
+        teacher = run("discovery.add", {"name": "许青", "email": "xu@example.org"})
+        self.prepare_mail(teacher_ids=[teacher["id"]])
+        self.page.goto(self.base)
+        self.link("材料与邮件").click()
+        expect(self.button("复制路径")).to_have_attribute("data-key", str(pdf))
+        for text in ("LaTeX", "resume.tex", "resume.cls", "version1"):
+            expect(self.page.locator("main")).not_to_contain_text(text)
+        with self.page.expect_download() as event:
+            self.link("resume.pdf").click()
+        self.assertEqual(event.value.path().read_bytes(),pdf.read_bytes())
+        self.assertEqual(run("state", {})["materials"][0]["tex_path"],"resume.tex")
+        self.button("编辑许青的草稿").click()
+        choices = self.page.get_by_role("dialog").get_by_role("checkbox")
+        expect(choices).to_have_count(1)
+        expect(choices).to_have_accessible_name("简历 resume.pdf")
+
     def test_review_uses_current_teacher_and_attachment_even_when_panel_is_stale(self):
         from pathlib import Path
+        from docx import Document
 
         run("profile.update", {"name": "小岑"})
         teacher = run("discovery.add", {"name": "许青", "email": "xu@example.org", "match": "hit"})
-        [draft] = run("mail.prepare", {"scope": "hits"})["drafts"]
+        [draft] = self.prepare_mail(scope="hits")
         self.page.goto(self.base)
         self.link("材料与邮件").click()
         expect(self.button("编辑许青的草稿")).to_be_visible()
         run("discovery.update", {"id": teacher["id"], "name": "许华", "school": "江大", "department": "物理系"})
-        brief = run("materials.create", {"kind": "cv"})
-        cv = run("materials.create", {"task_id": brief["task_id"], "result": {"sections": {"教育": ["小岑"]}}})
+        supplied = Path(os.environ["FAA_DB"]).with_name("小岑.docx")
+        doc = Document()
+        doc.add_paragraph("小岑")
+        doc.save(supplied)
+        cv = run("materials.register", {"kind": "cv", "path": str(supplied)})
         run("mail.update", {"id": draft["id"], "attachments": [cv["id"]]})
         self.button("统一审核").click()
         review = self.page.get_by_role("dialog")
@@ -479,7 +748,7 @@ class Dashboard(unittest.TestCase):
                              "account_name":"controlled"})
         self.enterContext(patch.dict(os.environ, FAA_MAIL_MCP=config))
         run("discovery.add", {"name":"许青","email":"xu@example.org","match":"hit"})
-        draft, = run("mail.prepare", {"scope":"hits"})["drafts"]
+        draft, = self.prepare_mail(scope="hits")
         self.page.goto(self.base)
         self.link("材料与邮件").click()
         self.button("统一审核").click()

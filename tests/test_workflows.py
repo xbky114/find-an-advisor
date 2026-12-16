@@ -15,9 +15,7 @@ from threading import Thread
 import unittest
 from urllib.parse import urlsplit
 
-
 ROOT = Path(__file__).resolve().parents[1]
-
 
 class StudentJourney(unittest.TestCase):
     def setUp(self):
@@ -43,15 +41,34 @@ class StudentJourney(unittest.TestCase):
         self.assertEqual(latest["profile"]["grade"], "大三")
         self.assertEqual(latest["profile"]["source"], "校内简历 2025 年春")
         self.assertFalse(latest["profile"].get("goals"))
-        for field in ("teachers", "materials", "drafts", "contacts"):
+        for field in ("teachers", "materials", "mail_templates", "drafts", "contacts"):
             self.assertEqual(latest[field], [])
 
-    def test_t02_t03_spoken_background_skips_survey_then_exports_reviewed_faculty(self):
-        from openpyxl import load_workbook
+    def test_t10b_resume_template_discussion_before_building_a_batch(self):
+        self.cli("profile.update", name="乔宁")
+        task = self.cli("materials.create", kind="letter", requirements="暑期科研")
+        self.cli("mail.template", letter={"task_id": task["task_id"], "result": {
+            "subject": "咨询科研", "body": "您好！\n想参加科研。\n乔宁"}})
+        first, = self.cli("state")["mail_templates"]
+        second = self.cli("mail.template", template_id=first["id"], revision=first["revision"],
+                          subject="咨询暑期科研", body="您好！\n请问暑期能否参与研究？\n乔宁")
+        ref = {"template_id": second["id"], "revision": second["revision"]}
+        self.cli("mail.finalize", **ref, confirm=True)
+        state = self.cli("state")
+        self.assertEqual(state["mail_templates"][0]["status"], "finalized")
+        self.assertFalse(state["teachers"] or state["drafts"] or state["contacts"])
+        for name, email in [("江宇", "jiang@example.org"), ("林青", "lin@example.org")]:
+            self.cli("discovery.add", name=name, email=email, match="hit")
+        result = self.cli("mail.prepare", **ref, scope="hits")
+        self.assertEqual([d["to"] for d in result["drafts"]], ["jiang@example.org", "lin@example.org"])
+        self.assertTrue(all(d["body"].endswith(second["body"]) for d in result["drafts"]))
+        self.assertEqual([d["status"] for d in result["drafts"]], ["draft", "draft"])
+        self.assertEqual(self.cli("state")["contacts"], [])
 
+    def test_t02_t03_spoken_background_skips_survey_then_exports_reviewed_faculty(self):
         self.cli("profile.update", major="地理", skip_preferences=True, target_schools=["南城大学"])
         self.assertTrue(self.cli("context")["profile"]["skip_preferences"])
-        cache = self.folder / "按需导出"
+        cache = self.folder / "第三方"
         self.env["FAA_SKILLS"] = str(cache)
         listing = "https://example.edu/faculty"
         profile = listing + "/zhao"
@@ -94,41 +111,23 @@ class StudentJourney(unittest.TestCase):
         self.assertEqual(roster["林老师"]["homepage"], second)
         self.assertFalse(cache.exists())
 
-        # D10. The student now asks for an Excel file. Re-read the effective values for both sheets.
-        upstream = Path(self.cli("materials.skill", kind="crawl")["root"])
-        teachers = {t["name"]:t for t in self.cli("state")["teachers"]}
-        teacher, missing = teachers["赵欣"], teachers["林老师"]
-        candidates = self.folder / "faculty.json"
-        candidates.write_text(json.dumps({
-            "records": [{"name": teacher["name"], "email": teacher["email"], "title": "",
-                         "university": teacher["school"], "school": "", "department": teacher["department"],
-                         "research_direction": [teacher["research"]], "recent_papers": [],
-                         "source_url": teacher["original"]["url"], "profile_url": teacher["homepage"],
-                         "tags": [], "personal_note": ""}],
-            "review": [{"name": missing["name"], "email": "", "profile_url": missing["homepage"],
-                        "source_url": missing["original"]["url"], "reason": "missing_email", "details": "未公开邮箱"}],
-            "sources": [{"url": listing, "role": "listing", "status": "used", "note": "目录"},
-                        {"url": profile, "role": "profile", "status": "used", "note": "邮箱依据"},
-                        {"url": personal, "role": "profile", "status": "used", "note": "已核实本人主页"},
-                        {"url": second, "role": "profile", "status": "used", "note": "院系详情页"}],
-        }), encoding="utf-8")
-        path = self.folder / "名单.xlsx"
-        for args in (["build_professors_xlsx.py", "--input", candidates, "--output", path],
-                     ["validate_professors_xlsx.py", path]):
-            completed = subprocess.run(
-                [sys.executable, "-X", "utf8", upstream / "scripts" / args[0], *args[1:]],
-                cwd=upstream, capture_output=True, encoding="utf-8", timeout=15,
-            )
-            self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
-        book = load_workbook(path)
-        self.addCleanup(book.close)
-        self.assertEqual(book.active["B2"].value, "zhao@example.edu")
-        self.assertEqual(book.active["G2"].value, "树轮与降水变化")
-        # The pinned workbook contract normalizes the root URL by dropping the final slash.
-        self.assertEqual(book.active["I2"].value, "https://zhao.example.org")
-        self.assertEqual(book.active["J2"].value, profile)
-        self.assertEqual(book["Needs Review"]["C2"].value, second)
-        self.assertEqual(panel("state")["teachers"], current["teachers"])
+        # Snapshot the same scoped, effective records as the panel.
+        result = self.cli("discovery.report", school="南城大学", title="古气候重建")
+        path = Path(result["path"])
+        self.assertEqual(path.parent, self.folder.resolve() / "advisors_info")
+        self.assertEqual((result["total"], result["hit"]), (2, 2))
+        html = path.read_text(encoding="utf-8")
+        for item in ("赵欣", "林老师", "树轮与降水变化", personal, profile, second):
+            self.assertIn(item, html)
+        self.assertNotIn("不接受每日坐班", html)
+        self.assertFalse(list(self.folder.rglob("*.xlsx")))
+        self.assertFalse(cache.exists())
+        self.assertEqual({t["name"]:t for t in panel("state")["teachers"]}, roster)
+        self.assertEqual(self.cli("state")["teachers"], current["teachers"])
+        teachers = {t["name"]: t for t in current["teachers"]}
+        for t in roster.values():
+            self.assertTrue({"visits", "papers", "automatic", "homepage_candidates"}.isdisjoint(t))
+            self.assertEqual(t["homepage"], teachers[t["name"]]["homepage"])
 
     def test_t04_t05_resume_from_a_panel_edit_and_revisit_the_same_observations(self):
         self.cli("profile.update", major="统计")
@@ -154,8 +153,10 @@ class StudentJourney(unittest.TestCase):
         reopened = panel("state")
         result, = reopened["experiences"]
         self.assertEqual(result["reflection"], "还想看合并后的表")
-        self.assertEqual(result["delegated"], "计算均值")
-        self.assertEqual([s["feedback"] for s in result["steps"]],
+        self.assertTrue({"sources", "steps", "delegated", "cycle", "plan", "omitted", "unknown"}.isdisjoint(result))
+        saved, = self.cli("state")["experiences"]
+        self.assertEqual(saved["delegated"], "计算均值")
+        self.assertEqual([s["feedback"] for s in saved["steps"]],
                          ["等待 79、85 分钟，相差 6 分钟", "均值 82 分钟，未显示范围"])
         self.assertEqual(reopened["preferences"], [])
         self.assertEqual(reopened["interests"][0]["attitude"], "有兴趣")

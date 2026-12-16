@@ -13,14 +13,16 @@ export function html(parts, ...args) {
 }
 export function show(node, markup) { node.innerHTML = markup.value }
 
-export const state = {}
+export let state = {}
+export function replaceState(snapshot) { state = snapshot }
 export const actions = {}
 export const main = document.querySelector('main')
 export const dialog = document.querySelector('dialog')
 export const today = () => new Date().toLocaleDateString('sv-SE')
 export const date = value => value ? new Date(value).toLocaleDateString('zh-CN') : ''
-export const repr = value => Array.isArray(value) ? value.map(repr).join('、')
-  : typeof value === 'object' && value ? Object.values(value).map(repr).join(' · ') : String(value ?? '')
+// Objects require a deliberate display format. Never concatenate all stored fields.
+export const repr = value => Array.isArray(value) ? value.map(repr).filter(Boolean).join('、')
+  : typeof value === 'object' ? '' : String(value ?? '')
 export const split = text => text.split(/[，,、\n]/).map(s => s.trim()).filter(Boolean)
 export const label = (dict, key) => Object.hasOwn(dict, key) ? dict[key] : key
 const paths = {
@@ -87,10 +89,11 @@ export function values(form, definitions) {
   }
   return data
 }
+export class ConnectionError extends Error {}
 export async function api(action, data = {}) {
   const response = await fetch(action ? '/api' : '/api/state', action ? {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({action, data})
-  } : {})
+  } : {}).catch(() => { throw new ConnectionError('无法连接本地服务，请检查服务是否正在运行。') })
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || '本地服务暂时不可用')
   return result

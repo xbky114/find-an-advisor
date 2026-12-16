@@ -1,7 +1,7 @@
 import {actions, badge, button, edit, empty, facts, heading, html, icon, label, link as webLink, main, modal, options, repr, show, split, state, write} from './ui.js'
 
 const matches = {hit:'命中',miss:'未命中',unknown:'信息不足'}
-const labels = {name:'姓名',title:'职称',research:'研究方向',email:'邮箱',homepage:'个人主页',url:'院系介绍页',
+const labels = {name:'姓名',school:'学校',department:'院系',title:'职称',research:'研究方向',email:'邮箱',homepage:'个人主页',url:'院系介绍页',
   match:'方向判断',directions:'匹配方向',evidence:'判断依据',note:'备注'}
 const initial = {match:'hit', q:'', unit:'', direction:'', fav:false}
 let filter = {...initial}
@@ -13,9 +13,6 @@ const research = t => t.source === 'manual' || t.curated || Object.hasOwn(t.manu
 const summary = t => research(t) || (t.curated?.research === '' ? '信息不足' : '—')
 const judgment = t => t.manual?.evidence ?? t.legacy_manual?.evidence ?? []
 const hasEdits = changes => Object.keys(changes || {}).length > 0
-const provenance = (t,...keys) => html`
-  ${keys.some(k => Object.hasOwn(t.manual || {},k)) ? html`<small>人工修改</small>` : ''}
-  ${keys.some(k => Object.hasOwn(t.legacy_manual || {},k)) ? html`<small>历史修改 · 来源不明</small>` : ''}`
 const counts = key => state.teachers.filter(t => key === 'archived' ? t.archived :
   !t.archived && (key === 'all' || key === t.match)).length
 const choices = values => Object.fromEntries([...new Set(values.filter(Boolean))].map(k => [k,k]))
@@ -42,11 +39,13 @@ function homepage(t) {
 function tableRow(t) {
   return html`<tr><td><div class="person">
     <button type="button" data-action="star" data-key="${t.id}" class="plain star" aria-label="收藏${t.name}" aria-pressed="${!!t.favorite}">${icon('star')}</button>
-    ${button(t.name || '未命名','teacher',t.id,'plain teacher')}</div>${provenance(t,'name','school','department','note')}</td>
-    <td>${t.title || '—'}${provenance(t,'title')}</td><td>${summary(t)}${provenance(t,'research')}</td>
+    ${button(t.name || '未命名','teacher',t.id,'plain teacher')}</div>
+      ${hasEdits(t.manual) ? html`<small>人工修改</small>` : ''}
+      ${hasEdits(t.legacy_manual) ? html`<small>历史修改 · 来源不明</small>` : ''}</td>
+    <td>${t.title || '—'}</td><td>${summary(t)}</td>
     <td>${t.match === 'hit' && t.directions.length ? t.directions.map(d => badge(d)) : status(t)}
-      ${provenance(t,'match','directions','evidence')}${t.source==='manual' ? badge('手动录入','neutral') : ''}</td>
-    <td>${t.email || '—'}${provenance(t,'email')}</td><td>${homepage(t)}${provenance(t,'homepage','url')}</td></tr>`
+      ${t.source==='manual' ? badge('手动录入','neutral') : ''}</td>
+    <td>${t.email || '—'}</td><td>${homepage(t)}</td></tr>`
 }
 function results() {
   const units = new Map()
@@ -74,12 +73,12 @@ export function faculty() {
   const pending = reports.reduce((total,r) => total+(r.pending || 0),0)
   const filters = {hit:'命中',all:'全部',miss:'未命中',unknown:'信息不足'}
   if (counts('archived')) filters.archived = '历史'
-  return html`${heading('导师名单','按院系浏览，点击姓名查看匹配依据和访问记录。',[
+  return html`${heading('导师名单','按院系浏览，点击姓名查看匹配理由。',[
       button('添加导师','editTeacher','','primary','plus'), reports.length ? button('覆盖报告','reports') : '', reports.length ? button('重新匹配','rematch','','','refresh') : '',
     ])}
     ${reports.length ? html`<div class="row">
       ${badge(complete ? '目录人数已核对' : '未完成或总数待核实',complete ? '' : 'warn')}
-      <small>${reports.length} 个院系 · ${failures} 项访问失败 · ${pending} 人待语义复核</small></div>` : ''}
+      <small>${reports.length} 个院系 ${failures ? ' · '+failures+' 项访问失败' : ''} ${pending ? ' · '+pending+' 人待核实' : ''}</small></div>` : ''}
     ${teachers.length ? html`<section class="filters">
       <div class="row tabs">${Object.entries(filters).map(([key,text]) =>
         button(text+' '+counts(key),'filter',key,key === filter.match ? 'active' : 'plain'))}</div>
@@ -101,61 +100,59 @@ actions.clearFilters = () => { filter = {...initial}; actions.filter('all') }
 actions.star = id => write('discovery.update',{id,favorite:!get(id).favorite},get(id).favorite ? '已取消收藏' : '已收藏')
 actions.rematch = () => edit('重新匹配','discovery.rematch',{},[
   ['directions','新增方向','area','每行一个方向',true]
-],{before:html`<p>对全部已采集院系追加方向，使用已保存的网页预筛，保留人工判断。请让助手继续逐人复核语义、补查新院系。</p>`,
+],{before:html`<p>在现有名单中初筛，保留你的修改。请在对话中让助手核实结果、补查新院系。</p>`,
   prepare:data => ({directions:split(data.directions)})})
 
-const visitKinds = {directory:'目录',profile:'院系详情页',homepage:'候选主页'}
-const visits = items => items?.map(v => html`<p>${label(visitKinds,v.kind)} ${badge(v.ok ? '访问成功' : v.error || '访问失败',v.ok ? '' : 'warn')}
-  ${link(v.url)} · ${v.date}</p>`)
 actions.reports = () => modal('覆盖报告',state.coverage.map(r => html`<article>
   <h3>${unit(r)} ${badge(r.status,r.complete ? '' : 'warn')}</h3>
-  <p>目录识别 ${r.total ?? '—'} / ${r.expected ?? '总数未知'} 人 · 院系详情页成功 ${r.profiles_ok ?? '—'} / 发现 ${r.profiles ?? '—'}</p>
-  <p>候选主页发现 ${r.homepages ?? '—'} · 访问成功 ${r.homepages_ok ?? '—'} · 独立主页已确认 ${r.homepages_confirmed ?? '—'}</p>
-  <p>命中 ${r.hit} · 未命中 ${r.miss} · 信息不足 ${r.unknown} · 待语义复核 ${r.pending} · 历史保留 ${r.retained}</p>
-  <p>目标方向 · ${repr(r.targets)}</p>
-  <p>缺失字段 · ${Object.entries(r.missing||{}).map(([k,v]) => label(labels,k)+' '+v).join(' · ')}</p>
-  ${r.gaps?.map(g => html`<p>${g}</p>`)}${visits(r.failures)}
-  <details><summary>目录入口与已遍历页面</summary>
-    ${[...new Set([...(r.entries||[]),...(r.pages||[])])].map(u => html`<p>${link(u)}</p>`)}
+  <p>目录识别 ${r.total ?? '—'} / ${r.expected ?? '总数未知'} 人 · 命中 ${r.hit} · 未命中 ${r.miss} · 信息不足 ${r.unknown}</p>
+  ${r.pending ? html`<p>${r.pending} 人待核实</p>` : ''}
+  ${r.failure_count ? html`<p>${r.failure_count} 项访问失败</p>` : ''}
+  ${r.gaps?.map(g => html`<p>${g}</p>`)}
+  <details><summary>查看统计</summary>
+    <p>目标方向 · ${repr(r.targets)}</p>
+    <p>院系详情页成功 ${r.profiles_ok ?? '—'} / ${r.profiles ?? '—'} · 独立主页已确认 ${r.homepages_confirmed ?? '—'} · 历史保留 ${r.retained}</p>
+    <p>缺失字段 · ${Object.entries(r.missing||{}).filter(([,v]) => v).map(([k,v]) => label(labels,k)+' '+v).join(' · ') || '无'}</p>
   </details></article>`))
-function citation(quote, url) {
-  return quote ? html`<p>“${quote}” · ${link(url,'查看原文')}</p>` : ''
+function sources(t) {
+  const links = new Map()
+  const profile = t.original?.url || t.url
+  if (profile) links.set(profile,t.directory_only ? '目录来源' : '院系详情页')
+  if (t.homepage && !links.has(t.homepage)) links.set(t.homepage,homepageLabel(t))
+  for (const url of Object.keys(t.citations || {})) {
+    if (!links.has(url)) links.set(url,'查看原文')
+  }
+  return links.size ? html`<details><summary>查看原文</summary>
+    ${[...links].map(([url,title]) => html`<article>${link(url,title)}
+      ${t.citations?.[url]?.map(quote => html`<p>“${quote}”</p>`)}</article>`)}
+  </details>` : ''
 }
 function reviews(t) {
   return Object.entries(t.reviews || {}).map(([direction, review]) => html`<article aria-label="${direction}">
     <h3>${direction} ${status(review)}</h3>
     <p>${review.match==='unknown' ? '资料缺口 · ' : ''}${review.reason}</p>
-    ${citation(review.quote,review.source)}
   </article>`)
 }
 function edits(t) {
   if (!hasEdits(t.manual) && !hasEdits(t.legacy_manual)) return ''
-  const fields = (data,title) => hasEdits(data) ? html`<h3>${title}</h3>
-    ${facts({...data,match:label(matches,data.match)},labels)}` : ''
+  const fields = (data,title) => hasEdits(data) ? html`<p>${title} · ${Object.keys(data).map(k => labels[k]).filter(Boolean).join('、')}</p>` : ''
   return html`<article>${fields(t.manual,'人工修改')}${fields(t.legacy_manual,'历史修改 · 来源不明')}
-    <details><summary>原始资料</summary>${facts(t.original,{name:'姓名',title:'职称',email:'邮箱',url:'来源网址'})}</details>
     ${button('撤销修改','undoTeacher',t.id,'plain')}</article>`
 }
 actions.teacher = id => {
   const t = get(id)
+  const reviewed = Object.keys(t.reviews || {}).length > 0
+  const override = [t.manual,t.legacy_manual].some(m => m?.match || m?.directions || m?.evidence)
   modal(t.name,html`<div class="split"><p>${unit(t)} · ${t.title}</p>
       <div class="row">${button('记录联系','fromTeacher',id)}${button('编辑导师','editTeacher',id,'primary','edit')}</div></div>
     ${facts({...t,research:summary(t)},{email:'邮箱',research:'研究方向',note:'备注'})}
-    ${t.curated?.research ? html`<article><h3>研究方向 · 助手整理</h3>
-      ${t.curated.research !== research(t) ? html`<p>${t.curated.research}</p>` : ''}
-      ${citation(t.curated.research_quote,t.curated.research_source)}</article>` : ''}
-    <article><h3>匹配方向</h3>${status(t)} ${repr(t.directions)}
-      ${t.pending?.length ? html`<p>待语义复核 · ${repr(t.pending)}</p>` : ''}
+    ${!reviewed || t.pending?.length || override ? html`<article><h3>匹配方向</h3>${status(t)} ${repr(t.directions)}
+      ${t.pending?.length ? html`<p>待核实 · ${repr(t.pending)}</p>` : ''}
       ${judgment(t).map(text => html`<p>${text}</p>`)}
-    </article>
-    ${Object.keys(t.reviews || {}).length ? html`<article><h3>匹配依据 · 助手复核</h3>${reviews(t)}</article>` : ''}
+    </article>` : ''}
+    ${reviewed && override ? html`<details><summary>查看原判断</summary>${reviews(t)}</details>` : reviews(t)}
     ${edits(t)}
-    <article><h3>来源与访问情况</h3>
-      <p>${t.directory_only ? '目录来源' : '院系详情页'} · ${link(t.original?.url || t.url)}</p>
-      ${t.homepage && t.homepage !== t.original?.url ? html`<p>${homepageLabel(t)} · ${link(t.homepage)}</p>` : ''}
-      <p>采集时间 · ${t.collected_at || '—'}</p>${visits(t.visits)}
-      ${t.papers?.length ? html`<details><summary>论文标题</summary>${t.papers.map(p => html`<p>${p}</p>`)}</details>` : ''}
-    </article>`)
+    ${sources(t)}`)
 }
 actions.undoTeacher = id => modal('撤销修改',html`<p>将撤销所有修改，包括来源不明的历史修改。恢复最新资料和方向判断，保留收藏。</p>`,
   () => write('discovery.update',{id,reset:true}),'恢复最新资料')

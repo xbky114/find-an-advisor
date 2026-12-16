@@ -451,6 +451,10 @@ def summary(reports):
 
 def handle(action, data):
     with closing(connect()) as db:
+        if action == "discovery.report":
+            from .report import report
+            db.execute("BEGIN")
+            return report(list_records(db, "teachers"), list_records(db, "coverage"), data)
         if action in ("discovery.crawl", "discovery.import"):
             validate_units(db, data.get("units"))
             data = dict(data, offline=action == "discovery.import")

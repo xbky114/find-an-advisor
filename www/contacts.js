@@ -31,9 +31,9 @@ export function contacts() {
         ${facts({...c,interview_at:c.interview_at?.replace('T',' ')},{interview_at:'面试时间',next_step:'下一步',remarks:'备注'})}
         <article class="row">${button('录入回信','reply',c.id,'','mail')}${button('待了解事项','items',c.id)}
           ${button('记录交流','newNote',c.id,'primary','plus')}</article>
-        ${c.replies?.map(r => html`<div class="note">
-          ${badge(label(sentiments,r.sentiment),'neutral')} <small>${r.source} · ${r.date}</small>
-          <div class="prose">${r.text}</div></div>`)}
+        ${c.replies?.map(r => html`<details>
+          <summary>${label(sentiments,r.sentiment)} · ${r.source} · ${r.date} · 查看回信</summary>
+          <div class="prose">${r.text}</div></details>`)}
         ${notes.map(n => note(n,true))}
       </section>`
     }) : html`<section>${empty('记录第一位已联系的导师','可以直接添加此前联系过的导师，或从导师名单中选择。录入正向回复后，进度会自动变为「跟进中」。')}</section>`}`

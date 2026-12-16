@@ -1,25 +1,24 @@
 {
   "cv": {
-    "name": "baoyan-resume-writing",
-    "purpose": "提炼个人贡献并排版简历",
-    "repo": "meanwhile371/baoyan-resume-writing",
-    "revision": "31980bdde4c563efb67a6f3770b0b04272e711b6",
+    "name": "cv-skill",
+    "purpose": "核实经历并制作中英文学术简历、PDF 和 LaTeX 源码",
+    "repo": "Li-Baichuan-James/cv-skill",
+    "revision": "eb923813110abad652d75f2f792df0507f830fff",
     "license": "MIT",
-    "stars": 9,
+    "stars": 148,
     "verified": "2026-12-16",
-    "sha256": "141ffe327e0df26243088ba437bf2349416db2f15478a87deab98ef9d0d351d7",
-    "subdir": ""
-  },
-  "letter": {
-    "name": "undergrad-taoci",
-    "purpose": "为指定导师起草套磁信",
-    "repo": "agcenn/undergrad-taoci-skill",
-    "revision": "158e87a40a1acbefac716e718d590cae69462ad2",
-    "license": "MIT",
-    "stars": 1,
-    "verified": "2026-12-16",
-    "sha256": "80c250da8a5280b4cbc183a5ab8062b242cca7b8475923e89977211120080577",
-    "subdir": ""
+    "sha256": "74cbffa979ab683ce50d3b8aab7267ea99f1eb4bf72dcce06e748858dfd22a8c",
+    "entry": "skills/resume-crafter/SKILL.md",
+    "required": [
+      "skills/resume-intake-and-extraction/SKILL.md",
+      "skills/resume-authoring-and-assembly/SKILL.md",
+      "skills/resume-review-and-delivery/SKILL.md",
+      "templates/common/resume.cls",
+      "templates/research/ats/resume.tex",
+      "templates/zh/standard/resume.tex"
+    ],
+    "subdir": "",
+    "directory": "resume-crafter"
   },
   "ppt": {
     "name": "PPT Master",
@@ -29,8 +28,17 @@
     "license": "MIT",
     "stars": 84850,
     "verified": "2026-12-16",
-    "sha256": "0acc9d2b55e34027f9fb2fbc19f8e9201385a89778545c98b7f45e57e1023fd7",
-    "subdir": "skills/ppt-master/"
+    "sha256": "4d0220c09f6d2af0e8029b877ee4ea99df30f7b1b59fb869512f46e3f0361824",
+    "subdir": "",
+    "source_sha256": "0acc9d2b55e34027f9fb2fbc19f8e9201385a89778545c98b7f45e57e1023fd7",
+    "source_subdir": "skills/ppt-master/",
+    "required": [
+      "scripts/project_manager.py",
+      "scripts/attribution_guard.py",
+      "scripts/svg_to_pptx.py",
+      "workflows/routing.md"
+    ],
+    "directory": "ppt-master"
   },
   "interview": {
     "name": "Interview Coach",
@@ -41,28 +49,7 @@
     "stars": 2636,
     "verified": "2026-12-16",
     "sha256": "c5b49902e244a937ef7fb9a5175c93821de62f26cda882fecb7f5d0342027540",
-    "subdir": ""
-  },
-  "crawl": {
-    "name": "crawl-mentors-to-xlsx",
-    "purpose": "生成并校验兼容 XLSX",
-    "repo": "JunieTeam/AutoEmailSender",
-    "revision": "827abe5c68f2987f69b47308b18d503ef46ec70f",
-    "license": "GPL-3.0",
-    "stars": 169,
-    "verified": "2026-12-16",
-    "sha256": "0cccdea764f933d1cb74fc21a5b979d4f2d264bc51d15c9024d1b37837084662",
-    "subdir": ".agents/skills/crawl-mentors-to-xlsx/",
-    "source_sha256": "95375fddf767b47d962b934fc914839f70cab9ed118a1d7fa7e4ca26df0e2482"
-  },
-  "pdf": {
-    "name": "RenderCV",
-    "purpose": "渲染 PDF 简历",
-    "repo": "rendercv/rendercv",
-    "revision": "d7414127c931a3b6095017bcf95e44d0e61798bd",
-    "license": "MIT",
-    "stars": 18139,
-    "verified": "2026-12-16",
-    "package": "rendercv[full]==2.8"
+    "subdir": "",
+    "directory": "interview-coach"
   }
 }

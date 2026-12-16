@@ -1,23 +1,96 @@
-import {actions, api, badge, button, dialog, edit, empty, heading, html, label, main, modal, notice, state, write} from './ui.js'
+import {actions, api, badge, button, dialog, edit, empty, fields, heading, html, label, main, modal, notice, options, show, state, values, write} from './ui.js'
 
-const kinds = {cv:'简历',ppt:'科研汇报',letter:'套磁信'}
+const fileKinds = {cv:'简历',transcript:'成绩单',ppt:'科研汇报',other:'其他材料'}
+const kinds = {...fileKinds,letter:'套磁信'}
+const formats = {cv:'.pdf,.docx',transcript:'.pdf,.docx,.xlsx,.jpg,.jpeg,.png',ppt:'.pptx,.pdf',
+  other:'.pdf,.docx,.pptx,.xlsx,.jpg,.jpeg,.png'}
+const filename = path => path.split(/[\\/]/).pop()
+const languages = {zh:'中文',en:'英文'}
 const stages = {draft:'草稿',sent:'已发送',failed:'发送失败',sending:'发送中',uncertain:'投递结果待核实'}
 const name = d => state.teachers.find(t => t.id === d.teacher_id)?.name || '未知导师'
 const path = id => state.materials.find(m => m.id === id)?.path || '材料缺失'
-const editable = d => d.status === 'draft' || d.status === 'failed'
+// A server started before templates were introduced can still serve the latest JS.
+// It has neither the template workflow nor the registered-file download route.
+const supportsTemplates = () => Array.isArray(state.mail_templates)
+const editable = d => supportsTemplates() && (d.status === 'draft' || d.status === 'failed')
 const draft = id => state.drafts.find(d => d.id === id)
 const checked = (node,key) => [...node.querySelectorAll('input[name="'+key+'"]:checked')].map(c => c.value)
 let selected = null
 
-function selection(m, attached) {
-  return html`<label class="check"><input type="checkbox" name="attachments" value="${m.id}" ${attached.includes(m.id) ? 'checked' : ''}>
-    ${label(kinds,m.kind)} ${m.path}</label>`
+function uploadFields() {
+  return html`<div class="row upload">
+    <label>附件类型<select name="kind">${options(fileKinds,'cv')}</select></label>
+    <label>本地文件<input type="file" name="file" accept="${formats.cv}"></label>
+  </div><small>单个文件最多 25 MiB。保存独立副本到本机，取消草稿时仍保留副本。</small>`
 }
-function attachments(attached = []) {
-  const files = state.materials.filter(m => ['cv','ppt'].includes(m.kind))
-  return html`<article class="stack"><h3>附件</h3>${files.length ? files.map(m => selection(m,attached)) :
-    html`<p>暂无简历或汇报文件。请在对话中让助手制作材料。</p>`}</article>`
+async function upload(form) {
+  const {kind,file} = form.elements
+  const source = file.files[0]
+  if (!source) throw new Error('请选择要保存的文件')
+  if (!source.size || source.size > 25*1024*1024) throw new Error('文件不能为空或超过 25 MiB')
+  const response = await fetch('/api/attachments',{method:'POST',body:source,headers:{
+    'Content-Type':'application/octet-stream','X-Attachment-Name':encodeURIComponent(source.name),
+    'X-Attachment-Kind':kind.value
+  }})
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.error || '保存附件失败')
+  file.value = ''
+  await actions.refresh()
+  return result.id
 }
+actions.upload = () => modal('上传通用附件',uploadFields(),async form => {
+  await upload(form)
+  notice('已保存到本机，可在准备草稿时勾选')
+},'保存到本机')
+function choices(attached) {
+  const files = state.materials.filter(m => Object.hasOwn(fileKinds,m.kind))
+  return files.length ? files.map(m => html`<label class="check" title="${m.path}">
+    <input type="checkbox" name="attachments" value="${m.id}" data-owner="${m.teacher_id}"
+      ${attached.includes(m.id) ? 'checked' : ''}>
+    <span>${fileKinds[m.kind]} ${filename(m.path)} ${m.teacher_id ? ' · 仅限'+name(m) : ''}
+      ${m.created ? html`<small>${new Date(m.created).toLocaleString('zh-CN')}</small>` : ''}</span></label>`)
+    : html`<p>还没有附件。可以添加本地文件，也可直接生成无附件草稿。</p>`
+}
+function attachments(attached = [], owner = '') {
+  return html`<article class="stack" data-owner="${owner}">
+    <div class="split"><h3>随信附件</h3>${button('不附文件','clearAttachments','','plain')}</div>
+    <div class="stack file-choices">${choices(attached)}</div>
+    <details><summary>添加本地附件</summary>${uploadFields()}
+      <div>${button('保存并勾选','attachUpload')}</div>
+    </details></article>`
+}
+function restrictFiles() {
+  const box = dialog.querySelector('.file-choices')
+  if (box.closest('[data-template-editor]')) return
+  const owner = box.parentElement.dataset.owner
+  for (const input of box.querySelectorAll('input')) {
+    input.disabled = !!input.dataset.owner && input.dataset.owner !== owner
+    if (input.disabled) input.checked = false
+  }
+}
+function selectedFiles(form) {
+  if (form.elements.file.files.length) throw new Error('请先点「保存并勾选」或取消选择本地文件')
+  return checked(form,'attachments')
+}
+actions.clearAttachments = () => {
+  for (const box of dialog.querySelectorAll('[name=attachments]')) box.checked = false
+  dialog.querySelector('[name=file]').value = ''
+}
+actions.attachUpload = async (_,control) => {
+  const form = control.form
+  form.inert = true
+  try {
+    const id = await upload(form)
+    if (!form.isConnected) return
+    show(form.querySelector('.file-choices'),html`${choices([...checked(form,'attachments'),id])}`)
+    restrictFiles()
+    form.querySelector('[role=alert]').textContent = ''
+  } finally { form.inert = false }
+}
+dialog.addEventListener('change',e => {
+  if (e.target.name === 'kind' && e.target.form.elements.file)
+    e.target.form.elements.file.accept = formats[e.target.value]
+})
 function troubles(d) {
   return html`${d.issues?.map(issue => html`<p class="issue">${issue}</p>`)}
     ${d.error ? html`<p class="issue">${d.error}</p>` : ''}`
@@ -31,37 +104,87 @@ function body(d, teacher, attachmentPath) {
     <p>收件人 · ${d.to || '邮箱待补充'}</p>
     <p>称谓 · ${d.salutation}</p><p>主题 · ${d.subject}</p>
     <div class="letter prose">${d.body}</div>
-    <p>附件 · ${d.attachments.length ? d.attachments.map(attachmentPath).join('、') : '无'}</p>`
+    <p>附件 · ${d.attachments.length ? d.attachments.map(id => fileLink(id,attachmentPath(id))) : '无'}</p>`
 }
-function card(d) {
+function fileLink(id, path) {
+  if (!supportsTemplates()) return html`<span>${filename(path)}</span> `
+  return html`<a href="/api/materials/${encodeURIComponent(id)}" download="${filename(path)}" title="${path}">${filename(path)}</a> `
+}
+function card(d, latest) {
   return html`<article>
     <div class="split"><div class="row">
       ${editable(d) ? html`<input type="checkbox" name="drafts" aria-label="选中${name(d)}的草稿" value="${d.id}"
-        ${!selected || selected.has(d.id) ? 'checked' : ''}>` : ''}
+        ${(selected ? selected.has(d.id) : d.batch_id === latest) ? 'checked' : ''}>` : ''}
       <h3>${name(d)}</h3>${status(d)}
     </div>${editable(d) ? html`<button type="button" data-key="${d.id}" data-action="editDraft" aria-label="编辑${name(d)}的草稿">编辑草稿</button>` : ''}</div>
-    <p>${d.to || '邮箱待补充'} · ${d.subject} · ${d.attachments.length} 个附件</p>
+    <p>${d.to || '邮箱待补充'} · ${d.subject} · ${d.attachments.map(id => filename(path(id))).join('、') || '无附件'}</p>
     ${troubles(d)}
-    ${d.export_path ? html`<p>已导出 · ${d.export_path} ${button('复制路径','copy',d.export_path,'plain')}</p>` : ''}
+    ${d.export_path ? html`<p>已导出 · ${filename(d.export_path)} ${button('复制路径','copy',d.export_path,'plain')}</p>` : ''}
     <details><summary>查看正文与附件</summary>${body(d,state.teachers.find(t => t.id === d.teacher_id),path)}</details>
   </article>`
 }
+const templateRef = t => ({template_id:t.id,revision:t.revision})
+const templateOwner = t => t.teacher_id || state.materials.find(m => m.teacher_id && t.attachments.includes(m.id))?.teacher_id
+function templateCard(t) {
+  const final = t.status === 'finalized'
+  const owner = templateOwner(t)
+  return html`<article>
+    <div class="split"><h3>${t.subject}</h3>${badge((final ? "已定稿" : "待定稿")+" · 第 "+t.revision+" 版",final ? "" : "warn")}</div>
+    <div class="letter prose">${t.body}</div>
+    <p>附件 · ${t.attachments.map(id => filename(path(id))).join("、") || "无"}</p>
+    ${owner ? html`<p>仅限 ${name({teacher_id:owner})}</p>` : ""}
+    <div class="row">${button("继续修改","editTemplate",t.id)}
+      ${final ? button("选择收件人","prepare",t.id,"primary") : button("确认定稿","finalizeTemplate",t.id,"primary")}
+    </div></article>`
+}
+actions.editTemplate = id => {
+  const current = state.mail_templates.find(t => t.id === id)
+  const initial = current || {
+    subject:'咨询本科生参与科研的机会',
+    body:'您好！\n\n想请教您，组里近期是否有适合本科生参与的科研工作？如果方便，也想了解入门需要做哪些准备。感谢您的时间！\n\n'+(state.profile.name || '')
+  }
+  const definitions = [['subject','主题','text','',true],['body','通用正文','area','',true]]
+  modal(current ? '修改邮件模板' : '新建邮件模板',html`<div data-template-editor>
+    <p>先写一封通用邮件。收件人称谓会自动添加，正文里请省去称谓。保存后可以继续修改。</p>
+    <div class="fields">${fields(initial,definitions)}</div>
+    ${attachments(current?.attachments)}
+    <p>同批共用一组附件。选择导师专属文件后，只能给该导师生成草稿。</p></div>`,
+    form => write('mail.template',{...(current ? templateRef(current) : {}),...values(form,definitions),
+      attachments:selectedFiles(form)},'模板已保存，尚未生成群发数据'),'保存模板')
+}
+actions.finalizeTemplate = async id => {
+  const t = state.mail_templates.find(item => item.id === id)
+  await write('mail.finalize',{...templateRef(t),confirm:true},'模板已定稿，可以选择收件人')
+}
 export function mail() {
-  const materials = state.materials
-  return html`${heading('材料与邮件','先选择导师，再逐封检查。新建或修改草稿均不会发信。',
-      button('新建草稿','prepare','','primary','plus'))}
-    <section><div class="split"><h2>申请材料</h2>${badge(materials.length+' 份','neutral')}</div>
+  const current = supportsTemplates()
+  const materials = [...state.materials].reverse()
+  const drafts = [...state.drafts].reverse()
+  const latest = drafts.find(editable)?.batch_id
+  const subtitle = current ? '先定稿模板，再选收件人生成草稿。生成草稿不会发信。'
+    : '当前服务版本较旧，可查看材料和草稿。请重启面板后下载文件或编辑邮件。'
+  return html`${heading('材料与邮件',subtitle,
+      current ? button('新建邮件模板','editTemplate','','primary','plus') : '')}
+    ${current ? html`<section><h2>邮件模板</h2>
+      ${state.mail_templates.length ? [...state.mail_templates].reverse().map(templateCard) : html`<p>请助手起草一封模板并在对话里讨论，或在这里新建模板。无需提前选择导师。</p>`}</section>` : ''}
+    <section><div class="split"><div class="row"><h2>申请材料</h2>${badge(materials.length+' 份','neutral')}</div>
+      ${current ? button('上传附件','upload','','','plus') : ''}</div>
       ${materials.length ? materials.map(m => html`<article>
-        <div class="split"><h3>${label(kinds,m.kind)} ${m.teacher_id ? ' · '+name(m) : ''} ${m.language}</h3>
-          ${button('复制路径','copy',m.path)}</div><p>${m.path}</p>
-        ${m.body ? html`<details><summary>${m.subject}</summary><div class="letter prose">${m.body}</div></details>` : ''}
-      </article>`) : html`<p>在对话中请助手制作简历、套磁信或汇报 PPT。完成后可在这里查看文件路径。</p>`}</section>
+        <div class="split"><div class="row">
+          <b>${[label(kinds,m.kind),languages[m.language],m.teacher_id && name(m),m.subject].filter(Boolean).join(' · ')}</b>
+          ${fileLink(m.id,m.path)}
+          ${m.created ? html`<small>${new Date(m.created).toLocaleString('zh-CN')}</small>` : ''}
+        </div>${button('复制路径','copy',m.path,'plain')}</div>
+      </article>`) : html`<p>还没有申请材料。</p>`}</section>
     <section><div class="split"><h2>联系邮件</h2>
-      ${state.drafts.some(editable) ? html`<div class="row">
+      ${drafts.some(editable) ? html`<div class="row">
         ${button('全选待审','pickDrafts','all','plain')}${button('清空选择','pickDrafts','','plain')}
+        ${button('统一设置附件','setAttachments')}
         ${button('统一审核','review','','primary','mail')}</div>` : ''}</div>
-      ${state.drafts.length ? [...state.drafts].reverse().map(card) :
-        empty('还没有草稿','可以先用通用正文建一批草稿，再逐封编辑或套用已制作的套磁信。',
+      ${!selected && latest && drafts.some(d => editable(d) && d.batch_id !== latest) ?
+        html`<p>重新打开时默认勾选最近一批待审草稿。可手动调整联系范围。</p>` : ''}
+      ${drafts.length ? drafts.map(d => card(d,latest)) : !current ? html`<p>还没有草稿。</p>` :
+        empty('还没有草稿','模板定稿后选择收件人，每位导师会有一封独立的待审草稿。',
           html`<a class="button" href="#faculty">查看导师名单</a>`)}</section>`
 }
 actions.copy = async text => { await navigator.clipboard.writeText(text); notice('已复制文件路径') }
@@ -84,11 +207,15 @@ actions.pickTeachers = key => {
   }
   scopeCount()
 }
-actions.prepare = () => {
-  const teachers = state.teachers.filter(t => !t.archived)
-  if (!teachers.length) return modal('新建草稿',empty('请先添加导师','在导师名单里手动录入，或请助手搜索目标学校和方向。',
+actions.prepare = id => {
+  const template = state.mail_templates.find(t => t.id === id)
+  const owner = templateOwner(template)
+  const teachers = state.teachers.filter(t => !t.archived && (!owner || t.id === owner))
+  if (!teachers.length) return modal('选择收件人',empty('还没有可选导师','模板已保留。请先在导师名单里添加或恢复收件人。',
     html`<a class="button" href="#faculty">去添加导师</a>`))
-  modal('选择联系范围',html`<p>默认选择全部命中者。搜索会保留已勾选的人，可清空后只选搜索结果。</p>
+  modal('选择收件人',html`<h3>${template.subject}</h3>
+    <p>已定稿 · 第 ${template.revision} 版 · 附件 ${template.attachments.map(id => filename(path(id))).join("、") || "无"}</p>
+    <p>默认选择全部命中者。搜索会保留已勾选的人，可清空后只选搜索结果。</p>
     <div class="row picker">
       <input type="search" aria-label="搜索联系对象" placeholder="搜索学校、院系、方向或姓名">
       ${button('选中搜索结果','pickTeachers','visible')}${button('全部命中','pickTeachers','hits')}
@@ -99,39 +226,51 @@ actions.prepare = () => {
       <span><b>${t.name}</b> ${t.school} ${t.department} ${t.directions.join('、')}<small>${t.email || '邮箱待补充'}</small></span>
       ${t.match==='hit'?badge('命中'):badge(t.match==='miss'?'未命中':'信息不足','neutral')}
     </label>`)}</div>
-    ${attachments()}
-    <p>附件会应用到本批次所有草稿。默认使用通用请求，稍后可逐封套用个性化内容。</p>`,
+    <p>仅生成逐人待审草稿，检查重复地址和缺失邮箱。此步骤不会发信。</p>`,
     async form => {
       const teacher_ids = checked(form,'teachers')
       if (!teacher_ids.length) throw new Error('请勾选至少一位导师')
-      const result = await api('mail.prepare',{teacher_ids,attachments:checked(form,'attachments')})
+      const result = await api('mail.prepare',{...templateRef(template),teacher_ids})
       selected = new Set(result.drafts.map(d => d.id))
       await actions.refresh()
       notice('已生成 '+selected.size+' 封草稿，尚未发送')
-    },'生成草稿')
+    },'生成群发数据')
   scopeCount()
   dialog.querySelector('form').oninput = e => {
     if (e.target.type === 'search') {
       for (const row of dialog.querySelectorAll('.recipients label'))
         row.hidden = !row.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase())
     }
-    scopeCount()
+    if (e.target.name === 'teachers') scopeCount()
   }
+}
+actions.setAttachments = () => {
+  const draft_ids = checked(main,'drafts')
+  if (!draft_ids.length) throw new Error('请先勾选要设置附件的草稿')
+  const drafts = draft_ids.map(draft)
+  const current = drafts[0].attachments
+  const same = drafts.every(d => d.attachments.length === current.length && d.attachments.every(id => current.includes(id)))
+  modal('统一设置附件',html`<p>替换选中 ${draft_ids.length} 封草稿的全部附件。其他草稿保持不变。</p>
+    ${same ? '' : html`<p class="issue">当前附件不同，请重新选择。留空将清除所有选中草稿的附件。</p>`}
+    ${attachments(same ? current : [],drafts.length === 1 ? drafts[0].teacher_id : '')}
+    <p>请核对正文中提到的附件，修改后需要重新审核。</p>`,
+    form => write('mail.attachments',{draft_ids,attachments:selectedFiles(form)},'已统一更新附件，请重新审核'),
+    '应用到所选草稿')
+  restrictFiles()
 }
 actions.editDraft = id => {
   const d = draft(id)
-  const letters = state.materials.filter(m => m.kind === 'letter' && m.teacher_id === d.teacher_id)
   edit('编辑草稿 · '+name(d),'mail.update',d,[
     ['to','收件邮箱'],['salutation','称谓'],['subject','主题'],['body','正文','area']
   ],{
-    before:html`${troubles(d)}<p>正文首行应包含完整称谓。修改后需要重新审核。</p>
-      ${letters.map(m => html`<p>${m.path} ${button('套用这封信','useLetter',m.id,'plain')}</p>`)}`,
-    after:attachments(d.attachments),prepare:(data,form) => ({...data,attachments:checked(form,'attachments')})
+    before:html`${troubles(d)}<p>正文首行应包含完整称谓。修改后需要重新审核。</p>`,
+    after:attachments(d.attachments,d.teacher_id),prepare:(data,form) => {
+      const files = selectedFiles(form)
+      if (files.length !== d.attachments.length || files.some(id => !d.attachments.includes(id))) data.attachments = files
+      return data
+    }
   })
-}
-actions.useLetter = id => {
-  const m = state.materials.find(item => item.id === id)
-  for (const key of ['subject','salutation','body']) dialog.querySelector('form').elements[key].value = m[key]
+  restrictFiles()
 }
 actions.review = async () => {
   const draft_ids = checked(main,'drafts')
@@ -140,6 +279,8 @@ actions.review = async () => {
   const {drafts,eligible,configured,review_id,teachers,materials} = result
   const next = configured ? '确认发送 '+eligible.length+' 封' : '导出可编辑草稿'
   modal('统一审核',html`<p>本次选择 ${drafts.length} 封，可${configured?'发送':'导出'} ${eligible.length} 封。存在问题的邮件会跳过。</p>
+    ${eligible.length ? html`<p>本批次随信附件 · ${drafts.find(d => d.id === eligible[0]).attachments
+      .map(id => filename(materials[id].path)).join('、') || '无'}</p>` : ''}
     ${configured ? '' : html`<p>未配置邮件服务。仅导出到本地，邮件保持未发送状态。</p>`}
     ${drafts.map(d => html`<article>
       <div class="row"><h3>${teachers[d.teacher_id].name}</h3>${status(d)}${eligible.includes(d.id)?badge('可处理'):badge('跳过','warn')}</div>

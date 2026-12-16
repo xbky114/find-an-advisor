@@ -1,20 +1,19 @@
 """Shared records and student-facing actions."""
 
 import json
-import os
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timezone
 from importlib import import_module
-from pathlib import Path
 from uuid import uuid4
 
 from .coverage import coverage_summary
+from .workspace import database_path, project
 
 
 COLLECTIONS = (
     "preferences", "interests", "experiences", "teachers", "coverage",
-    "materials", "drafts", "contacts", "notes",
+    "materials", "mail_templates", "drafts", "contacts", "notes",
 )
 
 CREDENTIAL_FIELDS = {
@@ -42,11 +41,6 @@ def _check_credentials(value, *, kind=None, redact=False, labels=()):
         for item in value:
             _check_credentials(item, redact=redact)
     return value
-
-
-def database_path() -> Path:
-    path = Path(os.getenv("FAA_DB") or Path.home() / ".find-an-advisor" / "advisor.sqlite3").expanduser()
-    return path.resolve()
 
 
 def connect() -> sqlite3.Connection:
@@ -182,7 +176,18 @@ def _preference(db, data):
 
 
 def _contact(db, data):
-    fields = {k: v for k, v in data.items() if k != "replies"}
+    fields = {k: v for k, v in data.items() if k not in ("replies", "mail_dir", "draft_id")}
+    if data.get("draft_id"):
+        draft = _require(db, "drafts", data["draft_id"])
+        if (not draft.get("export_path") or not draft.get("mail_dir") or draft["status"] != "draft"
+                or fields.get("teacher_id", draft["teacher_id"]) != draft["teacher_id"]
+                or fields.get("email", draft["to"]) != draft["to"] or fields.get("id")
+                or fields.get("status", "contacted") != "contacted"):
+            raise ValueError("请核对实际手动发出的那一份导出草稿")
+        fields.update(teacher_id=draft["teacher_id"], email=draft["to"], draft_id=draft["id"],
+                      mail_dir=draft["mail_dir"])
+        put_record(db, "drafts", dict(draft, status="sent", manual_send=True,
+                                       sent_at=datetime.now(timezone.utc).isoformat()))
     if fields.get("teacher_id"):
         teacher = _require(db, "teachers", fields["teacher_id"])
         for key in ("name", "email", "school", "department"):
@@ -327,6 +332,10 @@ def run(action: str, data: dict) -> dict:
                     row.pop("history", None)
             return result
         if action == "profile.update":
+            if "expected_updated_at" in data:
+                data = data.copy()
+                if data.pop("expected_updated_at") != profile.get("updated_at"):
+                    raise ValueError("档案已在其他位置更新，请刷新数据并重新核对经历。")
             if "compare_dimensions" in data:
                 _strings(data["compare_dimensions"], "compare_dimensions")
             projects = data.get("projects", [])
@@ -342,9 +351,18 @@ def run(action: str, data: dict) -> dict:
         if action == "experience.update":
             if data.get("interest_id"):
                 _require(db, "interests", data["interest_id"])
-            return _save(db, "experiences", data, ("direction",))
+            row = _save(db, "experiences", {k: v for k, v in data.items() if k != "workspace"}, ("direction",))
+            if not row.get("workspace"):
+                label = row.get("project_name") or row.get("route") or row["direction"]
+                row["workspace"] = str(project("experience", str(label)[:28]))
+                put_record(db, "experiences", row)
+            return row
         if action == "contact.update":
-            return _contact(db, data)
+            contact = _contact(db, data)
+            if contact.get("mail_dir"):
+                from .mail import sync_ledger
+                sync_ledger(db, contact["mail_dir"])
+            return contact
         if action == "contact.reply":
             return _reply(db, data)
         if action == "note.update":
