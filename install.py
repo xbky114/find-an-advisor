@@ -24,6 +24,8 @@ def main():
         for name in FILES:
             shutil.copy2(SOURCE / name, dest / name)
         for name in DIRECTORIES:
+            if name == "assets" and not (SOURCE / name).exists():
+                continue
             shutil.copytree(SOURCE / name, dest / name, ignore=shutil.ignore_patterns(
                 "__pycache__", "*.pyc", ".installed", ".installation.json"))
     command = [sys.executable, "-B", "-X", "utf8", "-m", "advisor.upstreams", "install", "--global-root", str(skills)]
