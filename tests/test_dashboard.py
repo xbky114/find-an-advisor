@@ -150,6 +150,200 @@ class Dashboard(unittest.TestCase):
         for expected in ("导师", "组员", "每周三天", "实验期间每天", "已知冲突", "指导频率", "未知"):
             expect(table).to_contain_text(expected)
 
+    def test_pending_rows_do_not_display_web_text_as_research(self):
+        site = "https://faculty.example.org"
+        run("discovery.import", {"directions":["类脑计算"], "units":[{
+            "school":"科大", "department":"电子系", "url":site, "expected":1,
+            "snapshots":{site:'<a class="teacher" href="/li">李老师</a>',
+                         site+"/li":"研究方向：脉冲神经网络 教育经历 入学年份 页脚"},
+        }]})
+        self.page.goto(self.base + "#faculty")
+        table = self.page.get_by_role("table")
+        expect(table).to_contain_text("李老师")
+        expect(table).not_to_contain_text("入学年份")
+        self.button("李老师").click()
+        detail = self.page.get_by_role("dialog")
+        expect(detail).to_contain_text("类脑计算")
+        expect(detail).not_to_contain_text("入学年份")
+        self.button("编辑导师").click()
+        expect(self.page.get_by_label("研究方向", exact=True)).to_have_value("")
+        expect(self.page.get_by_label("判断依据", exact=True)).to_have_value("")
+
+    def test_reviewed_directions_show_separate_decisions_quotes_and_gaps(self):
+        site = "https://faculty.example.org"
+        profile = site + "/wang"
+        quote = "研究神经形态芯片与低功耗存储"
+        run("discovery.import", {"directions":["类脑计算", "天文"], "units":[{
+            "school":"科大", "department":"电子系", "url":site, "expected":1,
+            "snapshots":{site:'<a class="teacher" href="/wang">王老师</a>', profile:f"<p>{quote}</p>"},
+        }]})
+        teacher, = run("discovery.read", {"pending":True})["items"]
+        run("discovery.review", {"reviews":[
+            {"id":teacher["id"], "direction":"类脑计算", "match":"hit",
+             "research":"神经形态芯片、低功耗存储", "research_source":profile, "research_quote":quote,
+             "reason":"芯片模仿神经系统计算", "source":profile, "quote":"神经形态芯片"},
+            {"id":teacher["id"], "direction":"天文", "match":"miss",
+             "reason":"工作集中在集成电路与存储", "source":profile, "quote":quote},
+        ]})
+        self.page.goto(self.base + "#faculty")
+        table = self.page.get_by_role("table")
+        expect(table).to_contain_text("神经形态芯片、低功耗存储")
+        self.button("重新匹配").click()
+        self.fill("新增方向", "脑机接口")
+        self.save()
+        run("discovery.review", {"reviews":[
+            {"id":teacher["id"], "direction":"脑机接口", "match":"unknown",
+             "reason":"未说明能否读取脑信号"},
+        ]})
+        self.page.reload()
+        expect(table).to_contain_text("神经形态芯片、低功耗存储")
+        expect(table).to_contain_text("类脑计算")
+        expect(table).not_to_contain_text("人工修改")
+        self.button("王老师").click()
+        detail = self.page.get_by_role("dialog")
+        for direction, decision, reason in (
+            ("类脑计算", "命中", "芯片模仿神经系统计算"),
+            ("天文", "未命中", "工作集中在集成电路与存储"),
+            ("脑机接口", "信息不足", "未说明能否读取脑信号"),
+        ):
+            judgment = detail.get_by_role("article", name=direction, exact=True)
+            expect(judgment.get_by_text(decision, exact=True)).to_be_visible()
+            expect(judgment).to_contain_text(reason)
+            if decision != "信息不足":
+                expect(judgment).to_contain_text("神经形态芯片")
+                expect(judgment.get_by_role("link")).to_have_attribute("href", profile)
+
+    def test_directory_sources_are_labeled_and_untrusted_links_stay_inert(self):
+        listing = "https://school.example.org/faculty"
+        run("discovery.add", {"name":"冯老师", "url":listing})
+        for index, url in enumerate(("javascript:alert(1)", "https://user:pass@example.org/",
+                                     "https://example.org:80000/", "https://host.example.org\\@example.org")):
+            run("discovery.add", {"name":f"待查{index}", "homepage":url})
+        self.page.goto(self.base + "#faculty")
+        self.button("全部 5").click()
+        table = self.page.get_by_role("table")
+        expect(table.get_by_role("link")).to_have_count(1)
+        expect(table.get_by_role("link", name="目录来源")).to_have_attribute("href", listing)
+        self.button("冯老师").click()
+        detail = self.page.get_by_role("dialog")
+        expect(detail).to_contain_text("目录来源")
+        expect(detail).not_to_contain_text("院系详情页")
+        self.page.keyboard.press("Escape")
+        self.button("待查1").click()
+        expect(detail.get_by_role("link")).to_have_count(0)
+
+    def test_historical_edits_keep_uncertain_provenance_separate_from_current_summary(self):
+        listing = "https://example.org/faculty"
+        profile = listing + "/qin"
+        run("discovery.import", {"directions":["类脑计算"], "units":[{
+            "school":"科大", "department":"电子系", "url":listing, "expected":1,
+            "snapshots":{listing:'<a class="teacher" href="/faculty/qin">秦老师</a>',
+                         profile:"研究方向：神经形态芯片"},
+        }]})
+        # Replay the public state of a historical record. Current edits cannot create ambiguous provenance.
+        snapshot = run("state", {})
+        teacher, = snapshot["teachers"]
+        teacher.update(email="old@example.org", legacy_manual={"email":"old@example.org"},
+                       research="神经形态芯片", homepage=profile, pending=[],
+                       curated={"research":"神经形态芯片", "research_source":profile,
+                                "research_quote":"研究方向：神经形态芯片", "homepage":""})
+        self.page.route("**/api/state", lambda route: route.fulfill(json=snapshot))
+        self.page.goto(self.base + "#faculty")
+        row = self.page.get_by_role("row").filter(has_text="秦老师")
+        expect(row).to_contain_text("old@example.org")
+        expect(row).to_contain_text("来源不明")
+        expect(row).not_to_contain_text("人工修改")
+        self.button("秦老师").click()
+        detail = self.page.get_by_role("dialog")
+        expect(detail).to_contain_text("来源不明")
+        expect(detail).not_to_contain_text("人工修改")
+        expect(detail).to_contain_text("研究方向：神经形态芯片")
+        expect(detail.get_by_role("link", name="查看原文")).to_have_attribute("href", profile)
+
+    def test_roster_and_coverage_distinguish_confirmed_homepage_from_profile_fallback(self):
+        listing = "https://example.org/people"
+        profile_a, profile_b = listing + "/wu", listing + "/yin"
+        person = "https://wu.example.net/"
+        lab = "https://lab.example.org/"
+        quote = "研究神经形态芯片和低功耗存储器"
+        run("discovery.import", {"directions":["类脑计算"], "units":[{
+            "school":"科大", "department":"电子系", "url":listing, "expected":2,
+            "snapshots":{
+                listing:'<a class="teacher" href="/people/wu">吴老师</a>'
+                        '<a class="teacher" href="/people/yin">尹老师</a>',
+                profile_a:f'<p>{quote}</p><a href="{lab}">实验室主页</a><a href="{person}">个人主页</a>',
+                profile_b:"<p>研究脉冲神经网络</p>",
+                person:"<h1>吴老师 · 科大电子系</h1>", lab:"实验室团队介绍",
+            },
+        }]})
+        ids = {t["name"]:t["id"] for t in run("discovery.read", {"pending":True})["items"]}
+        run("discovery.review", {"reviews":[
+            {"id":ids["吴老师"], "direction":"类脑计算", "match":"hit",
+             "research":"神经形态芯片、低功耗存储", "research_source":profile_a, "research_quote":quote,
+             "reason":"用芯片模拟神经系统", "source":profile_a, "quote":"神经形态芯片", "homepage":person},
+            {"id":ids["尹老师"], "direction":"类脑计算", "match":"hit",
+             "research":"脉冲神经网络", "research_source":profile_b, "research_quote":"研究脉冲神经网络",
+             "reason":"以脉冲模拟神经元", "source":profile_b, "quote":"脉冲神经网络"},
+        ]})
+        self.page.goto(self.base + "#faculty")
+        table = self.page.get_by_role("table")
+        expect(table.get_by_role("link", name="独立主页")).to_have_attribute("href", person)
+        expect(table.get_by_role("link", name="院系详情页")).to_have_attribute("href", profile_b)
+        expect(table).to_contain_text("神经形态芯片、低功耗存储")
+        self.button("吴老师").click()
+        detail = self.page.get_by_role("dialog")
+        expect(detail.get_by_role("link", name=profile_a, exact=True).first).to_have_attribute("href", profile_a)
+        expect(detail).to_contain_text("访问成功")
+        self.page.keyboard.press("Escape")
+        self.button("覆盖报告").click()
+        expect(detail).to_contain_text("院系详情页成功 2")
+        expect(detail).to_contain_text("独立主页已确认 1")
+
+    def test_email_edit_and_favorite_survive_refresh_until_undo_restores_latest_facts(self):
+        listing = "https://example.org/people"
+        profile = listing + "/hu"
+
+        def refresh(topic, email):
+            run("discovery.import", {"directions":["类脑计算"], "refresh":True, "units":[{
+                "school":"科大", "department":"电子系", "url":listing, "expected":1,
+                "snapshots":{listing:'<a class="teacher" href="/people/hu">胡老师</a>',
+                             profile:f"<p>研究{topic}</p><p>邮箱：{email}</p>"},
+            }]})
+            self.page.goto(self.base + "#faculty")
+            self.page.reload()
+            table = self.page.get_by_role("table")
+            expect(table).to_contain_text("胡老师")
+            expect(table).not_to_contain_text("信息不足")
+            teacher, = run("discovery.read", {"pending":True})["items"]
+            run("discovery.review", {"reviews":[{
+                "id":teacher["id"], "direction":"类脑计算", "match":"hit",
+                "research":topic, "research_source":profile, "research_quote":"研究" + topic,
+                "source":profile, "quote":topic, "reason":"通过神经元模型研究计算",
+            }]})
+            self.page.reload()
+            expect(table.get_by_role("cell", name=topic, exact=True)).to_be_visible()
+
+        refresh("脉冲神经网络", "old@example.org")
+        self.button("收藏胡老师").click()
+        expect(self.button("收藏胡老师")).to_have_attribute("aria-pressed", "true")
+        self.button("胡老师").click()
+        self.button("编辑导师").click()
+        self.fill("邮箱", "student@example.org")
+        self.save()
+        refresh("神经形态芯片", "new@example.org")
+        table = self.page.get_by_role("table")
+        expect(table).to_contain_text("student@example.org")
+        self.assertEqual(run("state", {})["teachers"][0]["manual"], {"email":"student@example.org"})
+        expect(self.button("收藏胡老师")).to_have_attribute("aria-pressed", "true")
+        self.button("胡老师").click()
+        self.button("撤销修改").click()
+        self.button("恢复最新资料").click()
+        expect(table).to_contain_text("new@example.org")
+        self.page.reload()
+        expect(table).to_contain_text("神经形态芯片")
+        expect(table).not_to_contain_text("人工修改")
+        expect(self.button("收藏胡老师")).to_have_attribute("aria-pressed", "true")
+
     def test_browse_all_review_coverage_and_keep_manual_judgment(self):
         site = "https://faculty.example.org"
         snapshots = {site: "".join(f'<a class="teacher" href="/{i}">导师{i}</a>' for i in range(200))}

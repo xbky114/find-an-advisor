@@ -80,7 +80,7 @@
 
 准备相应任务时运行 `python -m advisor materials.skill request.json`，参数为 `{"kind":"crawl"}` 或 `{"kind":"interview"}`。收到 `notice` 时先向学生说明，再实际打开并执行 `entry`。目录中的脚本和参考资料均相对 `root`。同一命令也可查询已安装的材料技能，不能用查询代替制作。
 
-- 搜集和导出教师资料时，使用 crawl-mentors-to-xlsx 的证据、分页和核验规则。参见 [搜索流程](discovery.md)。上游仅提供抓取指导和工作簿工具，实际访问仍由搜索流程完成。工作簿的待核验名单继续保留在面板中，不进行自动导入或社区上传。
+- 仅在需要[兼容 Excel 导出](discovery.md#按需导出兼容-excel)时，使用 crawl-mentors-to-xlsx 的生成与校验脚本。[导师发现](discovery.md)自行定义采集和匹配规则。工作簿的待核验名单继续保留在面板中，不进行自动导入或社区上传。
 - 练习自我介绍、项目追问与专业知识时，按 Interview Coach 的 `references/commands/pitch.md`、`practice.md` 或 `mock.md` 选择练习，结合 `references/role-drills.md` 的研究场景。使用本地画像与本次联系内容，一次练习一个问题，依据实际回答反馈。跳过招聘、薪资等无关步骤。了解课题组的部分只整理学生关心的待核实事项，不预设反问话术，不给导师评级。
 
 安装、来源、许可证和 Star 统计见 [第三方清单](../third_party/README.md)。

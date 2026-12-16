@@ -45,7 +45,7 @@
   },
   "crawl": {
     "name": "crawl-mentors-to-xlsx",
-    "purpose": "核验教师资料并导出 XLSX",
+    "purpose": "生成并校验兼容 XLSX",
     "repo": "JunieTeam/AutoEmailSender",
     "revision": "827abe5c68f2987f69b47308b18d503ef46ec70f",
     "license": "GPL-3.0",
