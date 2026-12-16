@@ -61,16 +61,40 @@ def connect() -> sqlite3.Connection:
     return db
 
 
+def _read_record(row, kind):
+    record = _check_credentials(json.loads(row["body"]), kind=kind, redact=True)
+    if kind == "teachers" and "manual" in record and "legacy_manual" not in record:
+        # The old editor stored student edits and agent overrides in one map.
+        # Adapt the in-memory view only; never rewrite a workspace on open.
+        record["legacy_manual"] = record["manual"]
+        record["manual"] = {}
+        if record.get("source") == "manual":
+            record["directory_only"] = bool(record.get("url") and not record.get("homepage"))
+        else:
+            original = record["original"]
+            profile = original["url"]
+            usable = any(v.get("kind") == "profile" and v.get("url") == profile and v.get("ok")
+                         for v in record.get("visits", []))
+            record["research_hint"] = bool(original.get("research"))
+            original.update(research="", homepage=profile if usable else "")
+            record.update(curated={}, research="", homepage=original["homepage"],
+                          homepage_candidates=record.get("homepages", []), homepages=[],
+                          pending=record.get("targets", []), evidence=[])
+            record.get("automatic", {})["evidence"] = []
+            record.update(record["legacy_manual"])
+    return record
+
+
 def list_records(db, kind) -> list[dict]:
     rows = db.execute("SELECT body FROM records WHERE kind=? ORDER BY rowid", (kind,))
-    return [_check_credentials(json.loads(row["body"]), kind=kind, redact=True) for row in rows]
+    return [_read_record(row, kind) for row in rows]
 
 
 def get_record(db, kind, id) -> dict | None:
     if id is not None and not isinstance(id, str):
         raise ValueError("id 须为字符串")
     row = db.execute("SELECT body FROM records WHERE kind=? AND id=?", (kind, id)).fetchone()
-    return _check_credentials(json.loads(row["body"]), kind=kind, redact=True) if row else None
+    return _read_record(row, kind) if row else None
 
 
 def put_record(db, kind, record) -> dict:
@@ -234,6 +258,18 @@ def _interview(db, data):
     return {"contact": contact, "items": items}
 
 
+def teacher_counts(rows):
+    """Use the same effective fields in saved reports and read-only legacy views."""
+    active = [t for t in rows if not t.get("archived")]
+    counts = {result: sum(t.get("match") == result for t in active) for result in ("hit", "miss", "unknown")}
+    counts["retained"] = len(rows) - len(active)
+    counts["homepages_confirmed"] = sum(bool(t.get("curated", {}).get("homepage")) for t in active)
+    counts["pending"] = sum(bool(t.get("pending")) for t in active)
+    counts["missing"] = {key: sum(not t.get(key) for t in active)
+                         for key in ("name", "title", "research", "email", "homepage")}
+    return counts
+
+
 def run(action: str, data: dict) -> dict:
     if not isinstance(action, str) or not isinstance(data, dict):
         raise ValueError("action 须为字符串，data 须为对象")
@@ -246,6 +282,13 @@ def run(action: str, data: dict) -> dict:
         profile = get_record(db, "profile", "me") or {}
         if action == "state":
             records = {key: list_records(db, key) for key in COLLECTIONS}
+            departments = {}
+            for row in records["teachers"]:
+                if row.get("source") != "manual":
+                    departments.setdefault((row.get("school"), row.get("department")), []).append(row)
+            for report in records["coverage"]:
+                unit = (report.get("school"), report.get("department"))
+                report.update(teacher_counts(departments.get(unit, [])))
             return {"profile": profile, **records, "coverage_summary": coverage_summary(records["coverage"])}
         if action == "context":
             result = {"profile": profile}

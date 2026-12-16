@@ -6,13 +6,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from advisor.core import run
+from advisor.core import connect, put_record, run
 from advisor.server import make_server
 
 
@@ -46,6 +47,237 @@ class Discovery(unittest.TestCase):
         self.unit = dict(school="江大", department="物理学院", url=self.url + "/faculty")
         self.plan = dict(directions=["类脑计算"], units=[self.unit])
 
+    def test_d03_pending_research_and_keyword_lines_stay_out_of_the_student_record(self):
+        profile = self.url + "/li"
+        self.unit.update(snapshots={
+            self.unit["url"]: '<a class="teacher" href="/li">李</a>',
+            profile: '<p>网站导航 研究方向：脉冲神经网络 专业经历 林业局 论文目录 招生通知 页脚</p>',
+        })
+        run("discovery.import", self.plan)
+        [teacher] = run("state", {})["teachers"]
+        self.assertEqual(teacher["research"], "")
+        self.assertEqual(teacher["pending"], ["类脑计算"])
+        self.assertNotIn("专业经历", str(teacher))
+        [pending] = run("discovery.read", {"pending": True})["items"]
+        self.assertIn("专业经历", pending["sources"][profile])
+        self.assertEqual(pending["research"], "")
+
+    def test_d04_all_three_outcomes_have_independent_research_and_review_evidence(self):
+        subjects = (
+            ("脉冲神经网络、光学", "hit", "脉冲神经网络", "采用神经脉冲机制"),
+            ("神经形态芯片", "hit", "神经形态芯片", "以硬件模拟神经系统"),
+            ("忆阻阵列神经计算", "hit", "忆阻阵列模拟突触学习", "论文用忆阻器模拟突触"),
+            ("地质测年", "miss", "同位素测年", "只研究地质年代"),
+            ("", "unknown", "", "仅有职称，缺少研究介绍和论文"),
+        )
+        self.pages.update({
+            "/faculty": "".join(f'<a class="teacher" href="/{i}">教师{i}</a>' for i in range(5)),
+            "/0": "<p>研究方向：脉冲神经网络、光学</p>",
+            "/1": "<p>专攻神经形态芯片</p>",
+            "/2": "<h3>代表论文</h3><p>教师2. 忆阻阵列模拟突触学习</p>",
+            "/3": "<p>研究岩石的同位素测年</p>",
+            "/4": "<p>教授</p>",
+        })
+        run("discovery.crawl", self.plan)
+        decisions = []
+        for row, (research, result, quote, reason) in zip(
+                run("discovery.read", {"pending": True})["items"], subjects, strict=True):
+            source = row["url"] if quote else ""
+            decisions.append(dict(id=row["id"], direction="类脑计算", research=research,
+                                  research_quote=quote, research_source=source,
+                                  match=result, source=source, quote=quote, reason=reason))
+        [report] = run("discovery.review", {"reviews": decisions})["coverage"]
+        self.assertEqual((report["hit"], report["miss"], report["unknown"], report["pending"]), (3, 1, 1, 0))
+        for row, (research, result, quote, reason) in zip(run("state", {})["teachers"], subjects, strict=True):
+            self.assertEqual((row["research"], row["match"]), (research, result))
+            self.assertFalse(row["manual"])
+            self.assertEqual(row["curated"]["research_quote"], quote)
+            self.assertEqual(row["reviews"]["类脑计算"]["reason"], reason)
+            self.assertIn(reason, str(row["evidence"]))
+
+    def test_d04_requires_current_teacher_evidence_for_both_claims(self):
+        profile = self.url + "/a"
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">甲</a>',
+            profile: "<p>研究方向：脉冲神经网络</p><p>近期工作涉及神经编码</p>",
+        }
+        run("discovery.import", self.plan)
+        [row] = run("state", {})["teachers"]
+        decision = dict(id=row["id"], direction="类脑计算", match="hit",
+                        quote="神经编码", source=profile, reason="模拟神经系统编码")
+        facts = dict(research="脉冲神经网络", research_source=profile, research_quote="脉冲神经网络")
+        for fields in ({}, {"research": ""}, {"research": "脉冲神经网络"}, dict(facts, research_quote="虚构"),
+                       dict(facts, research_source=self.unit["url"]), dict(facts, research=42),
+                       dict(facts, source=self.url + "/other"), dict(facts, quote="虚构")):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                run("discovery.review", {"reviews": [{**decision, **fields}]})
+        self.assertEqual(run("discovery.read", {"pending": True})["total"], 1)
+
+    def test_d05_reuse_teacher_summary_and_sources_across_targets_and_unchanged_recrawl(self):
+        profile = self.url + "/a"
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">安</a>',
+            "/a": "<p>研究方向：脉冲神经网络与脑机接口</p>",
+        })
+        run("discovery.crawl", self.plan)
+        [teacher] = run("state", {})["teachers"]
+        first = dict(id=teacher["id"], direction="类脑计算", match="hit", reason="用脉冲网络模拟神经元",
+                     source=profile, quote="脉冲神经网络", research="脉冲神经网络、脑机接口",
+                     research_source=profile, research_quote="脉冲神经网络与脑机接口")
+        run("discovery.review", {"reviews": [first]})
+        self.seen.clear()
+        run("discovery.rematch", {"directions": ["脑机接口"]})
+        [pending] = run("discovery.read", {"pending": True})["items"]
+        self.assertEqual(pending["pending"], ["脑机接口"])
+        self.assertEqual(pending["research"], first["research"])
+        second = dict(id=teacher["id"], direction="脑机接口", match="hit",
+                      reason="明确列为研究方向", source=profile, quote="脑机接口")
+        with self.assertRaises(ValueError):
+            narrowed = dict(second, research="脑机接口", research_quote="脑机接口", research_source=profile)
+            run("discovery.review", {"reviews": [narrowed]})
+        run("discovery.review", {"reviews": [second]})
+        self.assertFalse(self.seen)
+        run("discovery.crawl", dict(self.plan, refresh=True))
+        [again] = run("state", {})["teachers"]
+        self.assertEqual(again["research"], first["research"])
+        self.assertEqual(again["curated"], pending["curated"])
+        self.assertFalse(again["pending"])
+        self.assertEqual(again["directions"], ["类脑计算", "脑机接口"])
+        for review in (first, second):
+            self.assertEqual(again["reviews"][review["direction"]]["quote"], review["quote"])
+
+    def test_d06_only_visited_verified_site_replaces_detail_link_and_failed_refresh_falls_back(self):
+        profile, personal = self.url + "/wang", self.url + "/site"
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/wang">王雅</a><a class="teacher" href="/xu">徐</a>',
+            "/xu": "<p>研究方向：历史学</p>",
+            "/wang": '<p>研究方向：神经形态芯片</p><a href="/news">动态</a>'
+                     '<a href="/other">同名主页</a><a href="/dead">个人网站</a>'
+                     '<a href="/site">个人主页</a>',
+            "/news": "会议报道",
+            "/other": "王雅 历史学院 other@example.org",
+            "/dead": 404,
+            "/site": "王雅 江大物理学院 wang@example.org",
+        })
+        self.unit.update(homepage_selector="a[href='/other'], a[href='/site'], a[href='/dead']")
+        run("discovery.crawl", self.plan)
+        self.assertIn("/site", self.seen)
+        self.assertIn("/dead", self.seen)
+        [wang, xu] = run("state", {})["teachers"]
+        self.assertEqual((wang["homepage"], xu["homepage"]), (profile, self.url + "/xu"))
+        self.assertEqual(wang["email"], "")
+        decision = dict(id=wang["id"], direction="类脑计算", match="hit", reason="神经形态硬件",
+                        quote="神经形态", source=profile, research="神经形态芯片",
+                        research_source=profile, research_quote="神经形态芯片")
+        for invalid in (self.url + "/dead", self.url + "/xu", "javascript:alert(1)"):
+            with self.subTest(homepage=invalid), self.assertRaises(ValueError):
+                run("discovery.review", {"reviews": [dict(decision, homepage=invalid)]})
+        [report] = run("discovery.review", {"reviews": [dict(decision, homepage=personal)]})["coverage"]
+        self.assertEqual((report["profiles_ok"], report["homepages_confirmed"]), (2, 1))
+        [confirmed, _] = run("state", {})["teachers"]
+        self.assertEqual((confirmed["url"], confirmed["homepage"]), (profile, personal))
+        self.assertEqual(confirmed["homepages"], [personal])
+        self.assertEqual(confirmed["email"], "wang@example.org")
+        self.pages["/site"] = 404
+        [report] = run("discovery.crawl", dict(self.plan, refresh=True))["coverage"]
+        [failed, _] = run("state", {})["teachers"]
+        self.assertEqual((failed["homepage"], report["homepages_confirmed"]), (profile, 0))
+        self.assertFalse(failed["homepages"] or failed["email"])
+        self.assertEqual(failed["pending"], ["类脑计算"])
+
+    def test_d06_directory_only_source_is_not_a_homepage(self):
+        run("discovery.add", {"name": "陈", "url": self.unit["url"]})
+        [teacher] = run("state", {})["teachers"]
+        self.assertTrue(teacher["directory_only"])
+        self.assertEqual((teacher["url"], teacher["homepage"]), (self.unit["url"], ""))
+
+    def test_d07_refresh_updates_curated_facts_behind_individual_student_overrides(self):
+        profile = self.url + "/a"
+        self.pages.update({
+            "/faculty": '<a class="teacher" href="/a">陈</a>',
+            "/a": "<p>研究方向：脉冲神经网络</p><p>old@example.edu</p>",
+        })
+        run("discovery.crawl", self.plan)
+        [row] = run("state", {})["teachers"]
+
+        def review(subject, reason):
+            run("discovery.review", {"reviews": [dict(
+                id=row["id"], direction="类脑计算", match="hit", reason=reason,
+                quote=subject, source=profile, research=subject, research_quote=subject,
+                research_source=profile)]})
+
+        review("脉冲神经网络", "脉冲神经元模型")
+        run("discovery.update", dict(id=row["id"], email="student@example.edu", favorite=True, note="待复查"))
+        self.pages["/a"] = "<p>研究方向：神经形态处理器</p><p>new@example.edu</p>"
+        run("discovery.crawl", dict(self.plan, refresh=True))
+        [changed] = run("discovery.read", {"pending": True})["items"]
+        self.assertEqual(changed["research"], "")
+        self.assertFalse(changed.get("reviews"))
+        review("神经形态处理器", "仿神经元硬件")
+        [again] = run("state", {})["teachers"]
+        self.assertEqual((again["email"], again["research"]), ("student@example.edu", "神经形态处理器"))
+        self.assertEqual(again["manual"], {"email": "student@example.edu", "note": "待复查"})
+        run("discovery.update", {"id": row["id"], "reset": ["email"]})
+        [restored] = run("state", {})["teachers"]
+        self.assertEqual((restored["email"], restored["research"]), ("new@example.edu", "神经形态处理器"))
+        self.assertEqual(restored["manual"], {"note": "待复查"})
+        self.assertTrue(restored["favorite"])
+
+    def test_d08_legacy_uncertain_edits_survive_refresh_and_rematch_without_false_attribution(self):
+        profile = self.url + "/a"
+        self.unit["snapshots"] = {
+            self.unit["url"]: '<a class="teacher" href="/a">乔</a>',
+            profile: "<p>研究方向：类脑计算</p><p>j@example.edu</p>",
+        }
+        run("discovery.import", self.plan)
+        [row] = run("state", {})["teachers"]
+        # An old workspace is input to the public CLI. Its manual map did not
+        # distinguish agent work from student corrections.
+        edits = dict(email="corrected@example.edu", note="旧备注", match="miss")
+        raw = "类脑计算 教育经历 导航等整页信息"
+        original = dict(url=profile, name="乔", title="", research=raw, email="j@example.edu",
+                        homepage=self.url + "/news")
+        automatic = dict(match="hit", directions=["类脑计算"], evidence=[raw])
+        old = dict(original, original=original, automatic=automatic, id=row["id"],
+                   school="江大", department="物理学院", manual=edits, favorite=True, archived=False,
+                   targets=["类脑计算"], pending=[], papers=[], directions=[], evidence=[raw],
+                   reviews={"类脑计算": dict(match="hit", reason="仿神经计算", source=profile, quote="类脑计算")},
+                   visits=[dict(kind="profile", url=profile, ok=True)], homepages=[self.url + "/news"])
+        old.update(edits)
+        with closing(connect()) as db, db:
+            put_record(db, "teachers", old)
+
+        cli = subprocess.run([sys.executable, "-S", "-m", "advisor", "state"],
+                             capture_output=True, timeout=10, check=True)
+        workspace = json.loads(cli.stdout)
+        [legacy] = workspace["teachers"]
+        self.assertEqual((legacy["manual"], legacy["legacy_manual"]), ({}, edits))
+        self.assertEqual((legacy["homepage"], legacy["research"]), (profile, ""))
+        self.assertNotIn(raw, str(legacy))
+        [report] = workspace["coverage"]
+        self.assertEqual((report["miss"], report["pending"]), (1, 1))
+        self.assertEqual((report["missing"]["homepage"], report["missing"]["research"]), (0, 1))
+        run("discovery.update", {"id": row["id"], "favorite": True})
+        run("discovery.rematch", {"directions": ["类脑计算"]})
+        [pending] = run("discovery.read", {"pending": True})["items"]
+        self.assertEqual(pending["legacy_manual"], edits)
+        self.assertEqual(pending["pending"], ["类脑计算"])
+        self.unit["snapshots"][profile] = "<p>研究方向：神经形态芯片</p><p>new@example.edu</p>"
+        run("discovery.import", dict(self.plan, refresh=True))
+        run("discovery.rematch", {"directions": ["芯片"]})
+        [again] = run("state", {})["teachers"]
+        self.assertEqual((again["manual"], again["legacy_manual"]), ({}, edits))
+        self.assertTrue(again["favorite"])
+        self.assertEqual((again["email"], again["note"], again["match"]),
+                         ("corrected@example.edu", "旧备注", "miss"))
+        run("discovery.update", {"id": row["id"], "note": "学生自己的备注"})
+        [student] = run("state", {})["teachers"]
+        self.assertEqual(student["manual"], {"note": "学生自己的备注"})
+        self.assertNotIn("note", student["legacy_manual"])
+        run("discovery.update", {"id": row["id"], "reset": ["email"]})
+        [restored] = run("state", {})["teachers"]
+        self.assertEqual((restored["email"], restored["match"]), ("new@example.edu", "miss"))
+
     def test_t06_follow_categories_pagination_joint_profiles_and_all_homepages(self):
         self.pages.update({
             "/faculty": '<a class="category" href="/professors">教授</a>',
@@ -55,7 +287,8 @@ class Discovery(unittest.TestCase):
             "/li": f'<h1>李晓</h1><a href="{self.url.replace("127.0.0.1", "localhost")}/li-site">个人主页</a>'
                    '<p>个人网站：<a href="/li-alt">点击访问</a></p>',
             "/chen": "<p>职称：副教授</p><p>研究方向：古典文学</p>",
-            "/li-site": "<p>联系邮箱：li@example.edu</p>",
+            "/li-site": "<p>李晓 江大物理学院 联系邮箱：li@example.edu</p>"
+                        "<h3>代表论文</h3><p>Spiking network design</p>",
             "/li-alt": "<p>研究方向：脉冲神经网络</p>",
         })
         self.unit.update(category_selector=".category", expected=2)
@@ -68,7 +301,16 @@ class Discovery(unittest.TestCase):
         self.assertTrue(all(c["complete"] and c["homepages_ok"] == 2 for c in state["coverage"]))
         for t in state["teachers"]:
             if t["name"] == "李晓":
-                self.assertEqual((t["email"], len(t["homepages"])), ("li@example.edu", 2))
+                self.assertEqual((t["email"], len(t["homepage_candidates"])), ("", 2))
+                home = self.url.replace("127.0.0.1", "localhost") + "/li-site"
+                work = self.url + "/li-alt"
+                run("discovery.review", {"reviews": [dict(
+                    id=t["id"], direction="类脑计算", match="hit", reason="脉冲网络",
+                    source=work, quote="脉冲神经网络", homepage=home,
+                    research="脉冲神经网络", research_source=work, research_quote="脉冲神经网络")]})
+                [reviewed] = run("discovery.read", {"id": t["id"]})["items"]
+                self.assertEqual(reviewed["email"], "li@example.edu")
+                self.assertEqual(reviewed["papers"], ["Spiking network design"])
 
     def test_t06_dynamic_directory_collects_names_after_render_and_reports_unverified_total(self):
         self.pages.update({
@@ -186,6 +428,8 @@ class Discovery(unittest.TestCase):
         run("discovery.review", {"reviews": [{
             "id": teacher["id"], "direction": "古气候", "match": "hit", "source": self.url + "/a",
             "quote": "树轮重建", "reason": "重建历史气候",
+            "research": "类脑计算、森林生态、树轮重建", "research_source": self.url + "/a",
+            "research_quote": "类脑计算、森林生态和树轮重建",
         }]})
         run("discovery.crawl", dict(self.plan, refresh=True))
         [after] = run("state", {})["teachers"]
@@ -221,6 +465,7 @@ class Discovery(unittest.TestCase):
         run("discovery.review", {"reviews": [{
             "id": teacher["id"], "direction": "Token", "match": "hit", "reason": "研究分词",
             "source": profile, "quote": "子词切分",
+            "research": "子词切分", "research_source": profile, "research_quote": "子词切分",
         }]})
         self.assertEqual(run("state", {})["teachers"][0]["reviews"]["Token"]["match"], "hit")
 
@@ -234,6 +479,7 @@ class Discovery(unittest.TestCase):
         found, = run("discovery.read", {"pending": True})["items"]
         self.assertIn("树木年轮", found["sources"][self.url + "/s"])
         review = {"id": found["id"], "direction": "古气候重建", "match": "hit",
+                  "research": "树轮与东亚季风", "research_source": self.url + "/s", "research_quote": "树木年轮",
                   "reason": "树木年轮可以用于追溯历史降水变化", "source": self.url + "/s", "quote": "虚构依据"}
         with self.assertRaises(ValueError):
             run("discovery.review", {"reviews": [review]})
@@ -323,6 +569,12 @@ class Discovery(unittest.TestCase):
             "/old": "研究方向：类脑计算 old@example.org",
         })
         run("discovery.crawl", self.plan)
+        [pending] = run("discovery.read", {})["items"]
+        old = self.url + "/old"
+        run("discovery.review", {"reviews": [dict(
+            id=pending["id"], direction="类脑计算", match="hit", reason="研究类脑计算",
+            source=old, quote="类脑计算", homepage=old,
+            research="类脑计算", research_source=old, research_quote="类脑计算")]})
         [original] = run("discovery.read", {})["items"]
         self.assertEqual(original["email"], "old@example.org")
         self.pages["/a"] = '<a href="/new">个人主页</a>'
@@ -346,7 +598,8 @@ class Discovery(unittest.TestCase):
         run("discovery.update", {"id": alex["id"], "favorite": True, "note": "学生备注"})
         run("discovery.review", {"reviews": [{
             "id": alex["id"], "direction": "类脑计算", "match": "hit", "reason": "研究方向",
-            "source": self.url + "/alex", "quote": "类脑计算",
+            "source": self.url + "/alex", "quote": "类脑计算", "homepage": self.url + "/alex",
+            "research": "类脑计算", "research_source": self.url + "/alex", "research_quote": "类脑计算",
         }]})
         task = run("materials.create", {"kind": "cv", "teacher_id": alex["id"]})
         cv = run("materials.create", {"task_id": task["task_id"], "result": {
