@@ -51,20 +51,32 @@ class StudentJourney(unittest.TestCase):
 
         self.cli("profile.update", major="地理", skip_preferences=True, target_schools=["南城大学"])
         self.assertTrue(self.cli("context")["profile"]["skip_preferences"])
-        upstream = Path(self.cli("materials.skill", kind="crawl")["root"])
+        cache = self.folder / "按需导出"
+        self.env["FAA_SKILLS"] = str(cache)
         listing = "https://example.edu/faculty"
         profile = listing + "/zhao"
+        second = listing + "/lin"
+        personal = "https://zhao.example.org/"
         self.cli("discovery.import", directions=["古气候重建"], units=[{
-            "school": "南城大学", "department": "地学系", "url": listing, "expected": 1,
+            "school": "南城大学", "department": "地学系", "url": listing, "expected": 2,
             "snapshots": {
-                listing: '<a class="teacher" href="/faculty/zhao">赵欣</a>',
-                profile: "<p>研究方向：树轮记录揭示百年降水变化</p><p>邮箱：zhao@example.edu</p>",
+                listing: '<a class="teacher" href="/faculty/zhao">赵欣</a>'
+                         '<a class="teacher" href="/faculty/lin">林老师</a>',
+                profile: '<p>研究方向：树轮记录揭示百年降水变化</p><p>邮箱：zhao@example.edu</p>'
+                         f'<a href="{personal}">个人主页</a>',
+                personal: "<h1>赵欣 · 南城大学地学系</h1>",
+                second: "<p>利用冰芯记录重建古气温</p>",
             },
         }])
-        pending, = self.cli("discovery.read", pending=True)["items"]
+        pending = {t["name"]:t["id"] for t in self.cli("discovery.read", pending=True)["items"]}
         self.cli("discovery.review", reviews=[{
-            "id": pending["id"], "direction": "古气候重建", "match": "hit",
+            "id": pending["赵欣"], "direction": "古气候重建", "match": "hit", "homepage": personal,
+            "research": "树轮与降水变化", "research_quote": "树轮记录揭示百年降水变化", "research_source": profile,
             "reason": "根据树轮重建过去的降水", "source": profile, "quote": "树轮记录揭示百年降水变化",
+        }, {
+            "id": pending["林老师"], "direction": "古气候重建", "match": "hit",
+            "research": "冰芯与古气温", "research_quote": "利用冰芯记录重建古气温", "research_source": second,
+            "reason": "利用冰芯重建历史温度", "source": second, "quote": "冰芯记录重建古气温",
         }])
         panel = self.panel()
         pref = panel("preference.update", dimension="出勤", condition="不接受每日坐班",
@@ -74,20 +86,31 @@ class StudentJourney(unittest.TestCase):
         self.assertEqual(current["profile"]["major"], "地理")
         self.assertEqual([p["dimension"] for p in current["preferences"]], ["出勤"])
         self.assertEqual(current["preferences"][0]["exceptions"], "集中实验可以")
-        teacher, = current["teachers"]
-        self.assertEqual(teacher["match"], "hit")
         self.assertEqual(self.cli("discovery.read", pending=True)["total"], 0)
+        roster = {t["name"]:t for t in panel("state")["teachers"]}
+        self.assertEqual(set(roster), {"赵欣", "林老师"})
+        self.assertEqual(roster["赵欣"]["match"], "hit")
+        self.assertEqual(roster["赵欣"]["homepage"], personal)
+        self.assertEqual(roster["林老师"]["homepage"], second)
+        self.assertFalse(cache.exists())
 
+        # D10. The student now asks for an Excel file. Re-read the effective values for both sheets.
+        upstream = Path(self.cli("materials.skill", kind="crawl")["root"])
+        teachers = {t["name"]:t for t in self.cli("state")["teachers"]}
+        teacher, missing = teachers["赵欣"], teachers["林老师"]
         candidates = self.folder / "faculty.json"
         candidates.write_text(json.dumps({
             "records": [{"name": teacher["name"], "email": teacher["email"], "title": "",
                          "university": teacher["school"], "school": "", "department": teacher["department"],
                          "research_direction": [teacher["research"]], "recent_papers": [],
-                         "source_url": teacher["url"], "profile_url": teacher["url"],
+                         "source_url": teacher["original"]["url"], "profile_url": teacher["homepage"],
                          "tags": [], "personal_note": ""}],
-            "review": [],
+            "review": [{"name": missing["name"], "email": "", "profile_url": missing["homepage"],
+                        "source_url": missing["original"]["url"], "reason": "missing_email", "details": "未公开邮箱"}],
             "sources": [{"url": listing, "role": "listing", "status": "used", "note": "目录"},
-                        {"url": profile, "role": "profile", "status": "used", "note": "邮箱依据"}],
+                        {"url": profile, "role": "profile", "status": "used", "note": "邮箱依据"},
+                        {"url": personal, "role": "profile", "status": "used", "note": "已核实本人主页"},
+                        {"url": second, "role": "profile", "status": "used", "note": "院系详情页"}],
         }), encoding="utf-8")
         path = self.folder / "名单.xlsx"
         for args in (["build_professors_xlsx.py", "--input", candidates, "--output", path],
@@ -100,7 +123,12 @@ class StudentJourney(unittest.TestCase):
         book = load_workbook(path)
         self.addCleanup(book.close)
         self.assertEqual(book.active["B2"].value, "zhao@example.edu")
+        self.assertEqual(book.active["G2"].value, "树轮与降水变化")
+        # The pinned workbook contract normalizes the root URL by dropping the final slash.
+        self.assertEqual(book.active["I2"].value, "https://zhao.example.org")
         self.assertEqual(book.active["J2"].value, profile)
+        self.assertEqual(book["Needs Review"]["C2"].value, second)
+        self.assertEqual(panel("state")["teachers"], current["teachers"])
 
     def test_t04_t05_resume_from_a_panel_edit_and_revisit_the_same_observations(self):
         self.cli("profile.update", major="统计")

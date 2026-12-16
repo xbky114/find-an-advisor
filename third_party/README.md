@@ -22,7 +22,7 @@ python -m unittest discover -s tests -p test_materials.py -v
 | [undergrad-taoci](https://github.com/agcenn/undergrad-taoci-skill/tree/158e87a40a1acbefac716e718d590cae69462ad2) | 套磁写作和复核 | [MIT](letter.LICENSE)，`letter.zip` 完整源码 | 1 |
 | [PPT Master](https://github.com/hugohe3/ppt-master/tree/a8b61392b25a3478748f7ea44f9452bf5bd67ee8/skills/ppt-master) | 从资料到可编辑 PPTX | [MIT](ppt.LICENSE)，本地安装官方技能目录 | 84,850 |
 | [Interview Coach](https://github.com/noamseg/interview-coach-skill/tree/634a8dd8689e0420c21e5f0c8ae3cfa9e1a7ab7e) | 口述、项目和技术追问训练 | [MIT](interview.LICENSE)，`interview.zip` 完整源码 | 2,636 |
-| [crawl-mentors-to-xlsx](https://github.com/JunieTeam/AutoEmailSender/tree/827abe5c68f2987f69b47308b18d503ef46ec70f/.agents/skills/crawl-mentors-to-xlsx) | 采集约定、XLSX 导出及校验 | [GPL-3.0](crawl.LICENSE)，`crawl.zip` 独立技能完整源码 | 169 |
+| [crawl-mentors-to-xlsx](https://github.com/JunieTeam/AutoEmailSender/tree/827abe5c68f2987f69b47308b18d503ef46ec70f/.agents/skills/crawl-mentors-to-xlsx) | 按需生成与校验兼容 XLSX | [GPL-3.0](crawl.LICENSE)，`crawl.zip` 独立技能完整源码 | 169 |
 | [RenderCV 2.8](https://pypi.org/project/rendercv/2.8/) | PDF 排版工具 | [MIT](https://github.com/rendercv/rendercv)，从 PyPI 安装，仓库提交只用于记录查验时点 | 18,139 |
 
 `crawl.zip` 只保留 AutoEmailSender 的 v2 分支中指定技能的全部原始文件和根许可证，未修改脚本。清单同时记录上游 ZIP 与所附子集的哈希。此组件独立通过命令行运行，不包含该仓库的邮件应用或社区上传模块。
