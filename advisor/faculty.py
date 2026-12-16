@@ -8,7 +8,7 @@ import time
 from urllib.parse import urljoin, urlsplit, urldefrag
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 
 def check_url(url):
@@ -71,7 +71,10 @@ def link(base, a):
     href = a.get("href", "").strip()
     if href.lower().startswith(("#", "mailto:", "javascript:", "tel:")) or not href:
         return ""
-    return urldefrag(urljoin(base, href)).url
+    try:
+        return urldefrag(urljoin(base, href)).url
+    except ValueError:
+        return ""
 
 
 class Reader:
@@ -145,29 +148,107 @@ def roster(unit, visit):
     return profiles, pages, gaps
 
 
+PERSONAL = re.compile(r"个人(?:主[页頁]|网[站页]|站点)|主页|home\s*page|(?:personal|academic) site|website", re.I)
+OTHER = re.compile(r"新闻|报道|公告|招生|招收|招聘|申请|实验室|课题组|团队|论文|学院|学校|系主页|大学主页|"
+                   r"\b(?:news|lab(?:oratory)?|group|team|publications?|papers?|admissions?|apply|recruitment)\b", re.I)
+NONPERSONAL_URL = re.compile(r"(?:^|[/_.-])(?:news|labs?|group|team|papers?|publications?|admissions?|apply|"
+                             r"recruit(?:ment)?|jobs?|zhaosheng|招生|新闻|论文)(?:$|[/_.-])", re.I)
+
+
 def homepages(unit, soup, base):
-    pattern = re.compile(r"个人(主[页頁]|网[站页])|主页|个人站点|home\s*page|personal (site|website)|website", re.I)
-    selected = soup.select(unit["homepage_selector"]) if unit.get("homepage_selector") else []
+    """Collect candidates before cleaning the body. Verification belongs to review."""
+    selected = {id(a) for a in soup.select(unit["homepage_selector"])} if unit.get("homepage_selector") else set()
     urls = []
-    for a in soup.select("a[href]"):
-        label = a.get_text(strip=True) + str(a.get("title", ""))
-        previous = a.find_previous_sibling(string=True)
-        if a in selected or pattern.search(label) or (previous and pattern.search(str(previous)[-24:])):
-            if (dest := link(base, a)) and dest not in urls and dest != base:
-                urls.append(dest)
-    text = soup.get_text(" ", strip=True)
-    for match in re.finditer("(?:" + pattern.pattern + r")\s*[:：]?\s*(?P<url>https?://[^\s<>，。；]+)", text, re.I):
-        dest = match["url"].rstrip(".,;)")
-        if dest != base and dest not in urls:
+
+    def add(dest, label):
+        if not dest or dest == base or dest in urls or OTHER.search(label):
+            return
+        try:
+            path = urlsplit(dest).path
+        except ValueError:
+            return
+        if not NONPERSONAL_URL.search(path):
             urls.append(dest)
+
+    def prefix_for(node):
+        prev = next((n for n in node.previous_siblings if str(n).strip()), None)
+        if type(prev) is NavigableString:
+            return str(prev).strip().splitlines()[-1][-24:]
+        if prev and prev.name in {"span", "label", "b", "em", "strong", "td", "th", "dt"}:
+            return prev.get_text(strip=True)[-24:]
+        return ""
+
+    for a in soup.select("a[href]"):
+        label = " ".join([a.get_text(strip=True), a.get("title", ""), a.get("aria-label", "")])
+        prefix = prefix_for(a)
+        if id(a) not in selected:
+            if a.find_parent(["nav", "footer"]) and not re.search("个人|personal|academic", label, re.I):
+                continue
+            if not (PERSONAL.search(label) or PERSONAL.search(prefix)):
+                continue
+        add(link(base, a), prefix + " " + label)
+
+    for node in soup.find_all(string=re.compile(r"https?://", re.I)):
+        if node.find_parent(["a", "script", "template", "head", "style", "nav", "footer"]):
+            continue
+        context = prefix_for(node) + str(node)
+        for match in re.finditer(r"(?P<label>[^\n。；]{0,24})\s*[:：]?\s*(?P<url>https?://[^\s<>，。；]+)", context, re.I):
+            if PERSONAL.search(match["label"]):
+                add(match["url"].rstrip(".,;)"), match["label"])
     return urls
 
 
-def full_text(soup):
-    parts = [soup.get_text("\n", strip=True)]
-    for a in soup.select('a[href^="mailto:"]'):
-        parts.append(a["href"].split("?", 1)[0])
-    return "\n".join(parts)
+CHROME = ("nav, footer, [role=navigation], [role=contentinfo], .nav, .navbar, .menu, .footer, .breadcrumb,"
+          " .head-box, .list-nav, .list-l > .position, .list-r > .list-pic, .list-r > .list-text")
+BLOCKS = set("address article aside blockquote br dd div dl dt header hr li main ol p pre section td th tr ul".split())
+HEADINGS = {"h" + str(i): "#" * i + " " for i in range(1, 7)}
+
+
+def full_text(soup, base=""):
+    """Keep quotes intact across inline markup. Bind links to the same block."""
+    base = base or getattr(soup, "page_base", "") or ""
+    ignored = {id(tag) for tag in soup.select(CHROME + ", script, style, template, noscript, head")}
+    lines, words, links = [], [], []
+
+    def flush():
+        if text := " ".join("".join(words).split()):
+            lines.append(text)
+        lines.extend(links)
+        words.clear()
+        links.clear()
+
+    def visit(node):
+        if id(node) in ignored:
+            return
+        if isinstance(node, NavigableString):
+            if type(node) is NavigableString:
+                words.append(str(node).lstrip("\ufeff"))
+            return
+        heading = HEADINGS.get(node.name)
+        block = heading or (node.name in BLOCKS and node.parent.name not in HEADINGS)
+        if block:
+            flush()
+            if heading:
+                words.append(heading)
+        if node.name == "a":
+            href = node.get("href", "").strip()
+            if href.lower().startswith("mailto:"):
+                links.append(href.split("?", 1)[0])
+            elif href and not href.lower().startswith(("javascript:", "data:", "tel:")):
+                try:
+                    dest = urljoin(base, href)
+                except ValueError:
+                    pass  # A broken link must not discard the rest of the page.
+                else:
+                    links.append(f"[{node.get_text(strip=True)}]({dest})")
+        for child in node.children:
+            visit(child)
+        if block:
+            flush()
+
+    visit(soup)
+    flush()
+    return "\n".join(lines)
 
 
 def fields(documents):
@@ -178,16 +259,22 @@ def fields(documents):
         return match.group(1).strip() if match else ""
 
     papers = []
-    section = False
-    for line in text.splitlines():
-        heading = re.match(r"(?:学术成果|代表性?论文|发表论文|论文(?:列表)?|(?:selected )?publications|papers)\s*[:：]?(.*)", line, re.I)
-        if heading:
-            line = heading[1].strip()
-            section = True
-        elif re.match(r"^(?:上一篇|下一篇|页脚|版权所有|研究方向|荣誉|获奖|研究项目|联系方式|教育经历|联系邮箱|教学|专利|awards|projects|contact)", line, re.I):
-            section = False
-        if section and len(line) >= 4 and line not in papers:
-            papers.append(line)
+    for document in documents.values():
+        section = False
+        for line in document.splitlines():
+            if re.match(r"^(?:\[.*?\]\(|mailto:)", line):
+                continue
+            if re.match(r"^#{1,6} ", line):
+                section = False
+                line = line.lstrip("# ")
+            heading = re.match(r"(?:学术成果|代表性?论文|发表论文|论文(?:列表)?|(?:selected )?publications|papers)\s*[:：]?(.*)", line, re.I)
+            if heading:
+                line = heading[1].strip()
+                section = True
+            elif re.match(r"^(?:上一篇|下一篇|页脚|版权所有|研究方向|荣誉|获奖|研究项目|联系方式|教育经历|联系邮箱|教学|专利|awards|projects|contact)", line, re.I):
+                section = False
+            if section and len(line) >= 4 and line not in papers:
+                papers.append(line)
     return dict(
         papers=papers,
         email=read(r"([\w.+-]+@[\w.-]+\.[a-z]{2,})"),
