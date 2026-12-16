@@ -1,6 +1,6 @@
 # 01 触发、主入口与通用操作
 
-Status: ready-for-agent
+Status: closed
 Depends on: none
 
 按[规格](../spec.md)只修改 `SKILL.md` 和 `references/core.md`。
@@ -10,3 +10,5 @@ Depends on: none
 - 先单独核对 `preferences.md`，再核对 `explorer.md`，最后检查感受与偏好的衔接。两份手册均保留原文。
 
 检查入口和引用。集成时由两名不同的 Agent 分别按规格做 R01、R02 短对话，记录实际结果和未测项。
+
+6 项测试及 R01、R02 独立对话通过。光学部分使用模拟数据，未操作实物设备。见[复核记录](../review.md)。

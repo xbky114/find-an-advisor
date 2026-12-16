@@ -1,6 +1,6 @@
 # 03 材料制作、邮件流程与邮箱配置
 
-Status: ready-for-agent
+Status: closed
 Depends on: none
 
 按[规格](../spec.md)只修改 `references/` 下的 `materials.md`、`mail.md` 和 `mail-setup.md`。保持 `references/email-template.md` 原文不变，避免已有 `writer_revision` 失效。
@@ -10,3 +10,5 @@ Depends on: none
 - 独立配置邮箱无需档案，保留账户、权限、收件范围和无投递验证。配置及登录验证不授权投递。
 
 保留被引用的段落锚点，检查链接。按影响从[学生场景](../../../tests/acceptance.md)抽查，使用临时档案和模拟邮箱，禁止真实投递。简记结果和未测项。
+
+56 项测试通过。另复核了模板讨论、任务失效与收件范围，未连接真实邮箱或 SMTP 服务。见[复核记录](../review.md)。

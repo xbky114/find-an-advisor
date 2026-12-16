@@ -1,6 +1,6 @@
 # 02 个人档案、导师发现与面试跟进
 
-Status: ready-for-agent
+Status: closed
 Depends on: none
 
 按[规格](../spec.md)只修改 `references/` 下的 `profile.md`、`discovery.md` 和 `interview.md`。
@@ -10,3 +10,5 @@ Depends on: none
 - 按授权读取回信，正向回复进入跟进。实际调用 Interview Coach 逐题训练，偏好仅用于待了解事项与比较。保留来源、冲突和未知项，不排名或代选。
 
 保留被引用的段落锚点，检查链接。按影响从[学生场景](../../../tests/acceptance.md)抽查，使用临时档案和受控网站，简记结果和未测项。
+
+19 项测试通过。未实测真实高校网站采集或完整模拟面试。见[复核记录](../review.md)。

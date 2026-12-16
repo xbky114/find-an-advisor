@@ -1,8 +1,8 @@
 # Find an Advisor｜寻师手册指令重构与行为保留
 
-Status: ready-for-agent
+Status: closed
 
-2026-12-16 · 独立增补规格 · 按用户补充要求移除独立导师 HTML 报告
+2026-12-16 · 四项工单已完成。按用户补充要求移除了独立导师 HTML 报告，保留面板与历史文件保护。R01、R02、D10 及集成抽查通过，未做全量回归。详见[审查与复核](review.md)。
 
 ## Problem Statement
 
