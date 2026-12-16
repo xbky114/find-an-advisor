@@ -61,6 +61,24 @@ def connect() -> sqlite3.Connection:
     return db
 
 
+def review_evidence(target, review):
+    return " · ".join(filter(None, (target, review["reason"], review.get("quote"), review.get("source"))))
+
+
+def apply_teacher_edits(teacher, directions, evidence, prior_targets):
+    edits = {**teacher["legacy_manual"], **teacher["manual"]}
+    teacher.update(edits)
+    if teacher["match"] != "hit":
+        teacher["directions"] = []
+        return
+    # A list edited for previously considered topics must not hide later matches.
+    for field, by_target in (("directions", {d: d for d in directions}), ("evidence", evidence)):
+        if field in edits:
+            scope = teacher.setdefault("manual_targets", {}).setdefault(field, prior_targets)
+            additions = [item for target, item in by_target.items() if target not in scope]
+            teacher[field] = list(dict.fromkeys(edits[field] + additions))
+
+
 def _read_record(row, kind):
     record = _check_credentials(json.loads(row["body"]), kind=kind, redact=True)
     if kind == "teachers" and "manual" in record and "legacy_manual" not in record:
@@ -80,8 +98,19 @@ def _read_record(row, kind):
             record.update(curated={}, research="", homepage=original["homepage"],
                           homepage_candidates=record.get("homepages", []), homepages=[],
                           pending=record.get("targets", []), evidence=[])
-            record.get("automatic", {})["evidence"] = []
-            record.update(record["legacy_manual"])
+            automatic = record.get("automatic", {})
+            evidence = {}
+            # Legacy keyword evidence included an entire line of raw page text.
+            for item in automatic.get("evidence", []):
+                target, _, text = item.partition(" · ")
+                source = text.rpartition(" · ")[2]
+                if target in record["pending"] and source.startswith(("http://", "https://")):
+                    evidence[target] = f"{target} · {source}"
+            for target, review in record.get("reviews", {}).items():
+                evidence[target] = review_evidence(target, review)
+            automatic["evidence"] = record["evidence"] = list(evidence.values())
+            directions = automatic.get("directions", record.get("directions", []))
+            apply_teacher_edits(record, directions, evidence, record["pending"])
     return record
 
 

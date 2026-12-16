@@ -29,14 +29,13 @@ function link(url, text) {
   } catch { /* Invalid URLs remain editable but cannot be opened. */ }
   return '—'
 }
-const directoryOnly = t => t.directory_only ?? (t.source === 'manual' && t.url && !t.homepage)
 function homepageLabel(t) {
   if (t.homepage === t.curated?.homepage) return '独立主页'
-  if (!directoryOnly(t) && t.homepage === t.original?.url) return '院系详情页'
+  if (!t.directory_only && t.homepage === t.original?.url) return '院系详情页'
   return '个人主页'
 }
 function homepage(t) {
-  if (!t.homepage && directoryOnly(t)) return link(t.url,'目录来源')
+  if (!t.homepage && t.directory_only) return link(t.url || t.directory_url,'目录来源')
   return link(t.homepage,homepageLabel(t))
 }
 
@@ -110,7 +109,7 @@ const visits = items => items?.map(v => html`<p>${label(visitKinds,v.kind)} ${ba
   ${link(v.url)} · ${v.date}</p>`)
 actions.reports = () => modal('覆盖报告',state.coverage.map(r => html`<article>
   <h3>${unit(r)} ${badge(r.status,r.complete ? '' : 'warn')}</h3>
-  <p>目录识别 ${r.total ?? '—'} / ${r.expected ?? '总数未知'} 人 · 院系详情页成功 ${r.profiles_ok ?? '—'}</p>
+  <p>目录识别 ${r.total ?? '—'} / ${r.expected ?? '总数未知'} 人 · 院系详情页成功 ${r.profiles_ok ?? '—'} / 发现 ${r.profiles ?? '—'}</p>
   <p>候选主页发现 ${r.homepages ?? '—'} · 访问成功 ${r.homepages_ok ?? '—'} · 独立主页已确认 ${r.homepages_confirmed ?? '—'}</p>
   <p>命中 ${r.hit} · 未命中 ${r.miss} · 信息不足 ${r.unknown} · 待语义复核 ${r.pending} · 历史保留 ${r.retained}</p>
   <p>目标方向 · ${repr(r.targets)}</p>
@@ -152,7 +151,7 @@ actions.teacher = id => {
     ${Object.keys(t.reviews || {}).length ? html`<article><h3>匹配依据 · 助手复核</h3>${reviews(t)}</article>` : ''}
     ${edits(t)}
     <article><h3>来源与访问情况</h3>
-      <p>${directoryOnly(t) ? '目录来源' : '院系详情页'} · ${link(t.original?.url || t.url)}</p>
+      <p>${t.directory_only ? '目录来源' : '院系详情页'} · ${link(t.original?.url || t.url)}</p>
       ${t.homepage && t.homepage !== t.original?.url ? html`<p>${homepageLabel(t)} · ${link(t.homepage)}</p>` : ''}
       <p>采集时间 · ${t.collected_at || '—'}</p>${visits(t.visits)}
       ${t.papers?.length ? html`<details><summary>论文标题</summary>${t.papers.map(p => html`<p>${p}</p>`)}</details>` : ''}
@@ -160,8 +159,9 @@ actions.teacher = id => {
 }
 actions.undoTeacher = id => modal('撤销修改',html`<p>将撤销所有修改，包括来源不明的历史修改。恢复最新资料和方向判断，保留收藏。</p>`,
   () => write('discovery.update',{id,reset:true}),'恢复最新资料')
+const editValues = t => ({...t,research:research(t),evidence:judgment(t)})
 actions.editTeacher = id => edit(id ? '编辑导师' : '添加导师',id ? 'discovery.update' : 'discovery.add',
-  id ? {...get(id),research:research(get(id)),evidence:judgment(get(id))} : {match:'unknown'},[
+  id ? editValues(get(id)) : {match:'unknown'},[
   ...(!id || get(id).source === 'manual' ? [['school','学校'],['department','院系']] : []),
   ['name','姓名','text','',true],['title','职称'],['email','邮箱'],['match','方向判断',matches],
   ['research','研究方向','area'],['directions','匹配方向','lines','每行一项'],...(id ? [['evidence','判断依据','lines','每行一项']] : []),
@@ -169,8 +169,7 @@ actions.editTeacher = id => edit(id ? '编辑导师' : '添加导师',id ? 'disc
 ],{prepare:data => {
   if (!id) filter = {...initial,match:'all'}
   else {
-    const t = get(id)
-    const before = {...t,research:research(t),evidence:judgment(t)}
+    const before = editValues(get(id))
     for (const key of Object.keys(data)) {
       if (key !== 'id' && JSON.stringify(before[key] ?? '') === JSON.stringify(data[key])) delete data[key]
     }
