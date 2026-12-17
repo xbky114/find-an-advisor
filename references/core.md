@@ -2,7 +2,24 @@
 
 ## 运行命令
 
-在学生的工作目录运行命令。Windows 下用 PowerShell，路径按实际安装位置调整。下例读取档案和已有体验。
+在学生的工作目录运行命令。其他手册里写的 `python -m advisor <命令>` 是简写：
+
+- Windows（PowerShell）：用技能目录下的 `advisor.cmd`，如 `& $faa context`。
+- 其他系统：用专用环境的 Python 运行 `python "/实际技能目录/run.py" context`。
+
+写入时传一个 UTF-8 JSON 对象。用 `-` 从标准输入读取，或传私有临时文件的路径。比如学生明确更正年级后，运行 `'{"grade":"大三"}' | & $faa profile.update -`。示例中的 ID 换成实际值。
+
+成功时返回结果。失败通常返回 `{"error":"…"}` 和非零退出码。`mail.check` 退出码为 1 时也要读检查报告。
+
+## 使用面板
+
+运行 `& $faa` 或 `python "/实际技能目录/run.py"`，程序会选端口并尝试打开浏览器。要固定端口，可运行 `python -m advisor serve --port 8765` 后打开[本机面板](http://127.0.0.1:8765/)。端口占用就换一个。
+
+## 读取和更新
+
+`context` 返回 `profile`、`preferences` 和 `interests`。新档案的 `profile` 是 `{}`。
+
+下例读取档案和已有体验。
 
 ```powershell
 $faa = Join-Path $HOME '.agents\skills\find-an-advisor\advisor.cmd'
@@ -11,45 +28,45 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 & $faa state | ConvertFrom-Json | Select-Object -ExpandProperty experiences
 ```
 
-其他系统用专用环境的 Python，例如 `python "/实际技能目录/run.py" context`。
+需要完整记录时查 `state`，结果太长就在本机筛选。`profile` 和 `coverage_summary` 是对象，后者汇总各院系完成情况和失败总数。其他字段都是数组。
 
-写入时传一个 UTF-8 JSON 对象。用 `-` 从标准输入读取，或传私有临时文件的路径。比如学生明确更正年级后，运行 `'{"grade":"大三"}' | & $faa profile.update -`。示例中的 ID 换成实际值。
+新增偏好、兴趣、体验、联系人或交流笔记时省略 `id`，修改时传原 `id`。未传字段保持不变；**但数组字段（如 `projects`、`attachments`）会整体替换**，修改前需先读最新记录并合并后再写回。每次保存独立生效，返回整条记录。
 
-成功时返回结果。失败通常返回 `{"error":"…"}` 和非零退出码。`mail.check` 退出码为 1 时也要读检查报告。
+## 命令速查
 
-## 独立使用面板
+各命令的完整入参与业务流程见对应手册，这里只列用途。
 
-运行 `& $faa` 或 `python "/实际技能目录/run.py"`，程序会选端口并尝试打开浏览器。要固定端口，可运行 `python -m advisor serve --port 8765` 后打开[本机面板](http://127.0.0.1:8765/)。端口占用就换一个。
-
-复用面板前核对工作目录和数据库。使用「材料与邮件」时，确认 `GET /api/state` 中的 `mail_templates` 是数组，空数组也可以。字段缺失或类型不对，在原档案目录启动新版服务后再给学生实际地址。
-
-服务保持运行，学生退出助手后仍能用面板。点「刷新数据」查看更新。按 Ctrl+C 停止服务不影响命令行。
-
-## 读取和更新
-
-`context` 返回 `profile`、`preferences` 和 `interests`，不含历史。新档案的 `profile` 是 `{}`。
-
-面板只显示各页要用的内容。需要完整记录时查 `state`，结果太长就在本机筛选。`profile` 和 `coverage_summary` 是对象，后者汇总各院系完成情况和失败总数。其他字段都是数组。
-
-新增偏好、兴趣、体验、联系人或交流笔记时省略 `id`，修改时传原 `id`。未传的字段保持不变。每次保存独立生效，返回整条记录。
-
-### 操作表
-
-| 用途 | 命令 |
-|---|---|
-| 档案、偏好、兴趣、体验 | `profile.update`、`preference.update`、`interest.update`、`experience.update` |
-| 导师名单 | `discovery.crawl`、`discovery.import`、`discovery.read`、`discovery.review`、`discovery.rematch`、`discovery.add`、`discovery.update` |
-| 材料和训练 | `materials.consult`、`materials.create`、`materials.register`、`materials.skill` |
-| 邮件模板和草稿 | `mail.template`、`mail.finalize`、`mail.prepare`、`mail.update`、`mail.attachments` |
-| 审核、导出和发信 | `mail.review`、`mail.export`、`mail.check`、`mail.send`、`mail.sync` |
-| 联系、交流记录和比较 | `contact.update`、`contact.reply`、`note.update`、`interview.prepare`、`compare` |
-
-## 安装与工作目录
-
-只用档案和面板需要 Python 3.11+，完整环境用 Python 3.12，见[准备环境](../README.md#准备环境)。
-
-首次安装时确认一次随附技能的安装位置。给安装命令加 `--scope local` 供本技能使用，或加 `--scope global` 全局使用。自定义目录用 `--skills-dir` 指定。上游技能无法启动时查[第三方清单](../third_party/README.md)。
-
-面板和命令行默认共用当前目录的 `advisor.sqlite3`。只有学生指定时才设置 `FAA_DB`，成品保存在该文件所在目录。读不到原档案时核对[解释器和数据库](../README.md#选定解释器和数据库)、目录和权限。修复后重试，仍有问题就说明原因，不另建空档案。
-
-每人使用独立的私有目录。数据库和文件在本机未加密，勿提交到版本库。不要录入邮件配置或凭据。程序会拒绝常见凭据字段，但无法识别自由文本中的所有秘密。旧字段只在读取时隐藏，数据库里可能仍有原值。
+| 命令 | 作用 | 详参 |
+|---|---|---|
+| `context` | 读取档案、偏好和兴趣（不含历史） | 本页 |
+| `state` | 读取工作区全部记录与覆盖汇总 | 本页 |
+| `serve` | 启动本地 Web 面板（支持 `--port`） | 本页 |
+| `profile.update` | 新建或更新学生基本资料与项目经历 | [profile.md](profile.md) |
+| `preference.update` | 新增或修改选组偏好 | [preferences.md](preferences.md) |
+| `interest.update` | 记录或更新研究方向兴趣 | [explorer.md](explorer.md) |
+| `experience.update` | 创建或更新科研体验进度与感受 | [explorer.md](explorer.md) |
+| `discovery.crawl` | 按采集计划抓取院系教师目录与主页 | [discovery.md](discovery.md) |
+| `discovery.import` | 导入本地 HTML 快照以离线解析目录 | [discovery.md](discovery.md) |
+| `discovery.read` | 分批读取待复核的导师原始网页资料 | [discovery.md](discovery.md) |
+| `discovery.review` | 提交导师逐方向命中判断、摘要与引文 | [discovery.md](discovery.md) |
+| `discovery.rematch` | 对已有院系追加新方向并重新待复核 | [discovery.md](discovery.md) |
+| `discovery.add` | 手工登记学生直接提供的导师 | [discovery.md](discovery.md) |
+| `discovery.update` | 按学生要求修改导师资料、备注、收藏或撤销修改 | [discovery.md](discovery.md) |
+| `materials.create` | 发起简历/汇报/套磁信任务，或提交成品登记 | [materials.md](materials.md) |
+| `materials.register` | 登记已有文件（简历、成绩单等）为附件 | [materials.md](materials.md) |
+| `materials.skill` | 获取内置第三方技能（CV/PPT/面试）的入口路径 | [materials.md](materials.md) / [interview.md](interview.md) |
+| `mail.template` | 创建或修改邮件模板（也可从 `模板.txt` 读回） | [mail.md](mail.md) |
+| `mail.finalize` | 确认并定稿指定版本的邮件模板 | [mail.md](mail.md) |
+| `mail.prepare` | 按定稿模板和导师名单生成逐人草稿 | [mail.md](mail.md) |
+| `mail.update` | 修改单封草稿的地址、称谓、正文或附件 | [mail.md](mail.md) |
+| `mail.attachments` | 为多封草稿批量替换或清空附件 | [mail.md](mail.md) |
+| `mail.review` | 逐封核对草稿并生成一次性 `review_id` | [mail.md](mail.md) |
+| `mail.export` | 将草稿导出为可编辑的 `.eml` 文件 | [mail.md](mail.md) |
+| `mail.check` | 检查本地邮箱 MCP 配置、白名单及可选 SMTP 登录 | [mail-setup.md](mail-setup.md) |
+| `mail.send` | 凭确认后的 `review_id` 向合格草稿逐人发信 | [mail.md](mail.md) |
+| `mail.sync` | 按数据库已发记录重建本地 `记录表.csv` | [mail.md](mail.md) |
+| `contact.update` | 新增或更新导师联系状态与面试安排，或补登手动发信 | [interview.md](interview.md) |
+| `contact.reply` | 录入导师回信并记录态度（`positive/negative/unclear`） | [interview.md](interview.md) |
+| `note.update` | 分维度、分来源记录交流中获知的课题组信息 | [interview.md](interview.md) |
+| `interview.prepare` | 对照偏好与已有记录，列出进组前仍待了解的事项 | [interview.md](interview.md) |
+| `compare` | 按维度并列对比多个已联系课题组的信息与分歧 | [interview.md](interview.md) |

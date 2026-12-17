@@ -34,7 +34,6 @@ class Materials(unittest.TestCase):
             launch.assert_not_called()
         self.assertFalse((self.folder / "materials").exists())
         self.assertEqual(run("context", {})["profile"], profile)
-        self.assertEqual(run("materials.consult", {"kind": "cv"})["status"], "discussion")
 
     def test_letter_can_finish_after_skipping_without_inheriting_the_decision(self):
         profile = run("profile.update", {"projects": [{"name": "存疑的项目", "confirmed": False}]})

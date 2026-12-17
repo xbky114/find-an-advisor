@@ -338,8 +338,6 @@ def handle(action, data):
         with closing(connect()) as db, db:
             return _register(db, data)
     kind = data.get("kind")
-    if action == "materials.consult":
-        return {"status": "discussion"}
     if action == "materials.skill":
         return _writing_info(kind)
     if action != "materials.create":
