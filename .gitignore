@@ -19,10 +19,3 @@ third_party/.installation.json
 /advisors_info/
 /.find-an-advisor/
 /.scratch/
-
-# Keep only image files under assets, including nested directories.
-/assets/**
-!/assets/**/
-!/assets/**/*.[pP][nN][gG]
-!/assets/**/*.[jJ][pP][gG]
-!/assets/**/*.[jJ][pP][eE][gG]
