@@ -22,7 +22,7 @@
 下例读取档案和已有体验。
 
 ```powershell
-$faa = Join-Path $HOME '.agents\skills\find-an-advisor\advisor.cmd'
+$faa = '<实际技能目录>\advisor.cmd'   # 换成当前 SKILL.md 同目录下的 advisor.cmd 绝对路径
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 & $faa context
 & $faa state | ConvertFrom-Json | Select-Object -ExpandProperty experiences

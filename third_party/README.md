@@ -1,6 +1,6 @@
 # 第三方组件
 
-本技能的安装入口 `python install.py` 会安装寻师手册和下列三个固定版本的技能。默认目标是 `~/.agents/skills`，也可以指定 `--skills-dir`。交互选择只询问一次，自动安装可传 `--scope local`（仅本技能的 `third_party/.installed/`）或 `--scope global`（同级用户技能目录）。不要覆盖同名的其他安装。直接复制完整目录时，缺失的内部技能可从随附 ZIP 离线解包，不请求下载。
+本技能的安装入口 `python install.py` 会安装寻师手册和下列三个固定版本的技能，支持任意 Agent 的技能目录：若当前目录已位于 `skills` 目录内（如 `~/.codex/skills`、`~/.claude/skills`、`~/.agents/skills` 等），默认原地安装本技能；从其他目录运行时可用 `--skills-dir <目录>` 指定目标位置（未指定时默认 `~/.agents/skills`）。上游技能安装范围只询问一次，也可显式指定：`--scope local` 按当前技能目录安装到 `third_party/.installed/`，`--scope global` 安装到全局技能目录（传了 `--skills-dir` / `--global-root` 则装到指定目录，未指定时默认 `~/.agents/skills`）。不要覆盖同名的其他安装。直接复制完整目录到任意技能目录时，缺失的内部技能可从随附 ZIP 离线解包，不请求下载。
 
 安装时核对每个 ZIP 的 SHA-256 和入口文件。PPT Master 的 `ppt.zip` 来自本机已安装的固定提交，保留上游技能目录和许可证，排除 Python 字节码。清单中 `source_sha256` 是原上游整库压缩包的哈希，`sha256` 是随附子包的哈希。手动刷新统计的 `python -m advisor.upstreams refresh` 仅请求仓库元数据，不参与技能的安装或启动。
 
@@ -8,7 +8,7 @@
 
 仅使用简历流程时，安装 `pypdf` 和 `python-docx` 即可读取、校验附件。制作简历时，本机还要能执行 `xelatex --version`。可安装带 XeLaTeX 的 TeX Live 或 MiKTeX，确保 `fontspec`、`xeCJK` 和模板依赖可用。中文需要可用的中文字体，模板优先选用微软雅黑或 Noto Sans SC。
 
-在 PowerShell 中可离线解压并自检简历技能。以下命令会校验随附的源码包、返回完整资源根目录并运行上游四种模板的编译测试。
+在当前技能目录的 PowerShell 中可离线解压并自检简历技能。以下命令会校验随附的源码包、返回完整资源根目录并运行上游四种模板的编译测试。
 
 ```powershell
 $cv = '{"kind":"cv"}' | python -m advisor materials.skill - | ConvertFrom-Json

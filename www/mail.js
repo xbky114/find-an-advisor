@@ -133,9 +133,9 @@ function templateCard(t) {
     <div class="letter prose">${t.body}</div>
     <p>附件 · ${t.attachments.map(id => filename(path(id))).join("、") || "无"}</p>
     ${owner ? html`<p>仅限 ${name({teacher_id:owner})}</p>` : ""}
-    <div class="row">${button("继续修改","editTemplate",t.id)}
+    <div class="split"><div class="row">${button("继续修改","editTemplate",t.id)}
       ${final ? button("选择收件人","prepare",t.id,"primary") : button("确认定稿","finalizeTemplate",t.id,"primary")}
-    </div></article>`
+    </div>${button("删除","deleteTemplate",t.id,"plain danger","trash")}</div></article>`
 }
 actions.editTemplate = id => {
   const current = state.mail_templates.find(t => t.id === id)
@@ -155,6 +155,13 @@ actions.editTemplate = id => {
 actions.finalizeTemplate = async id => {
   const t = state.mail_templates.find(item => item.id === id)
   await write('mail.finalize',{...templateRef(t),confirm:true},'模板已定稿，可以选择收件人')
+}
+actions.deleteTemplate = id => {
+  const t = state.mail_templates.find(item => item.id === id)
+  if (!t) return
+  modal('删除邮件模板',html`<p>确定删除模板「${t.subject}」吗？</p>
+    <p>将一并清理该模板在 email_drafts 中对应的本地批次目录，已登记的通用附件仍会保留。</p>`,
+    () => write('mail.delete_template',templateRef(t),'邮件模板已删除'),'确认删除')
 }
 export function mail() {
   const current = supportsTemplates()

@@ -10,17 +10,25 @@ from datetime import date
 from pathlib import Path
 from urllib.request import urlopen
 
-BASE = Path(__file__).resolve().parents[1] / "third_party"
+SKILL_ROOT = Path(__file__).resolve().parents[1]
+BASE = SKILL_ROOT / "third_party"
 SOURCES = json.loads((BASE / "sources.json").read_text(encoding="utf-8"))
 LOCAL = BASE / ".installed"
 CONFIG = BASE / ".installation.json"
+
+
+def default_global_root():
+    return (Path.home() / ".agents/skills").resolve()
 
 
 def cache():
     if os.environ.get("FAA_SKILLS"):
         return Path(os.environ["FAA_SKILLS"]).expanduser().resolve()
     if CONFIG.exists():
-        return Path(json.loads(CONFIG.read_text(encoding="utf-8"))["root"]).resolve()
+        configured = Path(json.loads(CONFIG.read_text(encoding="utf-8"))["root"])
+        if not configured.is_absolute():
+            configured = SKILL_ROOT / configured
+        return configured.resolve()
     return LOCAL
 
 
@@ -75,10 +83,16 @@ def install(kind, root=None):
 def install_all(scope, global_root=None):
     if scope not in ("local", "global"):
         raise ValueError("请选择 local 或 global")
-    root = LOCAL if scope == "local" else (global_root or Path.home() / ".agents/skills").resolve()
+    if scope == "local":
+        root = LOCAL
+    elif global_root is not None:
+        root = Path(global_root).expanduser().resolve()
+    else:
+        root = default_global_root()
     paths = {kind: install(kind, root) for kind in SOURCES}
     if scope == "global":
-        CONFIG.write_text(json.dumps({"root": str(root)}, ensure_ascii=False), encoding="utf-8")
+        stored = ".." if root == SKILL_ROOT.parent.resolve() else str(root)
+        CONFIG.write_text(json.dumps({"root": stored}, ensure_ascii=False), encoding="utf-8")
     else:
         CONFIG.unlink(missing_ok=True)
     return paths
@@ -121,7 +135,8 @@ def main():
     if args.command == "install":
         scope = args.scope
         if not scope:
-            choice = input("附带的简历、PPT 和面试技能安装到哪里？1 仅本技能内部（默认） / 2 用户全局技能目录 [1/2] ").strip()
+            target = Path(args.global_root).expanduser().resolve() if args.global_root is not None else default_global_root()
+            choice = input(f"附带的简历、PPT 和面试技能安装到哪里？1 仅本技能内部（默认） / 2 用户全局技能目录（{target}）[1/2] ").strip()
             if choice not in ("", "1", "2"):
                 parser.error("请选择 1 或 2")
             scope = "global" if choice == "2" else "local"

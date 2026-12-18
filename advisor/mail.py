@@ -233,6 +233,58 @@ def _finalize(db, data):
     return put_record(db, "mail_templates", template)
 
 
+def has_stale_mail_files(records):
+    return (
+        any(t.get("mail_dir") and not mail_files.template_exists(t["mail_dir"])
+            for t in records.get("mail_templates", ()))
+        or any(m.get("kind") == "letter" and m.get("path") and not Path(m["path"]).is_file()
+               for m in records.get("materials", ()))
+    )
+
+
+def prune_deleted_mail_files(db):
+    removed = 0
+    for template in list_records(db, "mail_templates"):
+        if template.get("mail_dir") and not mail_files.template_exists(template["mail_dir"]):
+            delete_record(db, "mail_templates", template["id"])
+            if template.get("task_id"):
+                delete_record(db, "material_tasks", template["task_id"])
+            removed += 1
+    for task in list_records(db, "material_tasks"):
+        if task.get("kind") == "letter" and task.get("workspace") and not Path(task["workspace"]).is_dir():
+            delete_record(db, "material_tasks", task["id"])
+    for item in list_records(db, "materials"):
+        if item.get("kind") == "letter" and item.get("path") and not Path(item["path"]).is_file():
+            delete_record(db, "materials", item["id"])
+            removed += 1
+    return removed
+
+
+def _mail_dir_in_use(db, name):
+    return (
+        any(t.get("mail_dir") == name for t in list_records(db, "mail_templates"))
+        or any(d.get("mail_dir") == name for d in list_records(db, "drafts"))
+        or any(c.get("mail_dir") == name for c in list_records(db, "contacts"))
+        or any(m.get("kind") == "letter" and Path(m.get("path", "")).parent.name == name
+               and Path(m.get("path", "")).is_file()
+               for m in list_records(db, "materials"))
+    )
+
+
+def _delete_template(db, data):
+    template = get_record(db, "mail_templates", data.get("template_id"))
+    if not template:
+        raise ValueError("找不到该邮件模板，可能已删除或已生成群发数据")
+    if "revision" in data and (type(data["revision"]) is not int or data["revision"] != template["revision"]):
+        raise ValueError("模板版本已变化，请刷新后重试")
+    delete_record(db, "mail_templates", template["id"])
+    if template.get("task_id"):
+        delete_record(db, "material_tasks", template["task_id"])
+    if (name := template.get("mail_dir")) and not _mail_dir_in_use(db, name):
+        mail_files.remove_template(name, template.get("attachment_hashes"))
+    return {"deleted": template["id"]}
+
+
 def _prepare(db, data):
     template = _current_template(db, data)
     if template["status"] != "finalized":
@@ -434,6 +486,7 @@ def _finish(db, batch, files, send=False):
 
 _FIELDS = {
     "mail.template": {"letter", "template_id", "revision", "subject", "body", "attachments", "from_file"},
+    "mail.delete_template": {"template_id", "revision"},
     "mail.sync": set(),
     "mail.finalize": {"template_id", "revision", "confirm"},
     "mail.prepare": {"scope", "teacher_ids", "template_id", "revision"},
@@ -453,7 +506,15 @@ def handle(action, data):
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if action == "mail.sync":
-            names = {c["mail_dir"] for c in list_records(db, "contacts") if c.get("mail_dir")}
+            prune_deleted_mail_files(db)
+            names = set()
+            for contact in list_records(db, "contacts"):
+                if name := contact.get("mail_dir"):
+                    try:
+                        mail_files.folder(name)
+                    except ValueError:
+                        continue
+                    names.add(name)
             for name in names:
                 sync_ledger(db, name)
             for draft in list_records(db, "drafts"):
@@ -463,6 +524,8 @@ def handle(action, data):
             return {"updated": len(names)}
         if action == "mail.template":
             return _save_template(db, data)
+        if action == "mail.delete_template":
+            return _delete_template(db, data)
         if action == "mail.finalize":
             return _finalize(db, data)
         if action == "mail.prepare":

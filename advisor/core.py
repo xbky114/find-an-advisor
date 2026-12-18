@@ -316,6 +316,13 @@ def run(action: str, data: dict) -> dict:
         profile = get_record(db, "profile", "me") or {}
         if action == "state":
             records = {key: list_records(db, key) for key in COLLECTIONS}
+            from .mail import has_stale_mail_files, prune_deleted_mail_files
+            if has_stale_mail_files(records):
+                db.commit()
+                db.execute("BEGIN IMMEDIATE")
+                prune_deleted_mail_files(db)
+                records["mail_templates"] = list_records(db, "mail_templates")
+                records["materials"] = list_records(db, "materials")
             departments = {}
             for row in records["teachers"]:
                 if row.get("source") != "manual":

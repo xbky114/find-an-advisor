@@ -14,7 +14,7 @@ Windows 下在技能环境运行 PowerShell（按实际安装位置调整；若�
 
 ```powershell
 conda activate find-an-advisor
-$faa = Join-Path $HOME '.agents\skills\find-an-advisor\advisor.cmd'
+$faa = '<实际技能目录>\advisor.cmd'   # 换成当前 SKILL.md 同目录下的 advisor.cmd 绝对路径
 $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
 $uvx = Join-Path (Split-Path $python) 'Scripts\uvx.exe'
 if (-not (Test-Path -LiteralPath $uvx)) { $uvx = Join-Path (Split-Path $python) 'uvx.exe' }

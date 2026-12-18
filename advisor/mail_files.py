@@ -5,10 +5,54 @@ import io
 import re
 from pathlib import Path
 
-from .workspace import atomic_write, available, directory, project, safe_name
+from .workspace import atomic_write, available, database_path, directory, project, safe_name
 
 TEMPLATE = "模板.txt"
 LEDGER = "记录表.csv"
+
+
+def template_exists(name):
+    if not isinstance(name, str) or not re.fullmatch(r"\d{8}(?:_\d+)?", name):
+        return False
+    root = database_path().parent / "email_drafts"
+    base = root / name
+    txt = base / TEMPLATE
+    return (not root.is_symlink() and not base.is_symlink() and not txt.is_symlink()
+            and txt.is_file())
+
+
+def remove_template(name, attachment_hashes=None):
+    if not isinstance(name, str) or not re.fullmatch(r"\d{8}(?:_\d+)?", name):
+        return
+    root = database_path().parent / "email_drafts"
+    if not root.exists() or root.is_symlink() or root.resolve() != root:
+        return
+    base = root / name
+    if not base.exists() or base.is_symlink() or base.resolve() != base or not base.is_dir():
+        return
+    copies = base / "附件"
+    allowed = set((attachment_hashes or {}).values())
+    if copies.exists() and not copies.is_symlink() and copies.resolve() == copies and copies.is_dir():
+        for item in list(copies.iterdir()):
+            if (not item.is_symlink() and item.resolve() == item and item.is_file()
+                    and hashlib.sha256(item.read_bytes()).hexdigest() in allowed):
+                item.unlink(missing_ok=True)
+        try:
+            copies.rmdir()
+        except OSError:
+            pass
+    txt = base / TEMPLATE
+    if txt.exists() and not txt.is_symlink() and txt.resolve() == txt and txt.is_file():
+        txt.unlink(missing_ok=True)
+    log = base / LEDGER
+    if log.exists() and not log.is_symlink() and log.resolve() == log and log.is_file():
+        lines = log.read_text(encoding="utf-8-sig").splitlines()
+        if lines in ([], ["姓名,院系,邮箱"]):
+            log.unlink(missing_ok=True)
+    try:
+        base.rmdir()
+    except OSError:
+        pass
 
 
 def folder(name):

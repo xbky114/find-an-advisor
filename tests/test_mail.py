@@ -211,3 +211,39 @@ class MailWorkflow(unittest.TestCase):
         self.assertFalse(self.mailbox.exists())
         self.assertEqual(1, post("send", **approval)[1]["sent"])
         self.assertEqual(["lin1@example.org"], [m["to"] for m in self.delivered()])
+
+    def test_delete_template_and_prune_manually_removed_email_drafts(self):
+        import shutil
+        from advisor.core import list_records
+
+        cv = self.cv(None)
+        first_letter = self.letter({"subject": "第一版模板", "body": "您好！\n想了解课题组方向。\n方萍"}, [cv["id"]])
+        first = run("mail.template", {"letter": first_letter})
+        second = run("mail.template", {"subject": "第二版模板", "body": "您好！\n想咨询推免研究机会。\n方萍",
+                                       "attachments": [cv["id"]]})
+        standalone_task = run("materials.create", {"kind": "letter", "requirements": "单写一封备用信"})
+        standalone = run("materials.create", {"task_id": standalone_task["task_id"], "result": {
+            "subject": "备用套磁信", "body": "您好！\n希望了解近期课题。\n方萍",
+        }})
+
+        # Simulate user manually deleting first template's folder and standalone letter's folder on disk.
+        shutil.rmtree(self.folder / "email_drafts" / first["mail_dir"])
+        shutil.rmtree(Path(standalone["path"]).parent)
+
+        snapshot = run("state", {})
+        self.assertEqual([t["id"] for t in snapshot["mail_templates"]], [second["id"]])
+        self.assertEqual([m["id"] for m in snapshot["materials"]], [cv["id"]])
+        with closing(connect()) as db:
+            self.assertEqual([t["id"] for t in list_records(db, "material_tasks")], [])
+
+        # Deleting an active template via mail.delete_template removes DB record and batch folder,
+        # while keeping the registered CV attachment intact.
+        with self.assertRaisesRegex(ValueError, "版本已变化"):
+            run("mail.delete_template", {"template_id": second["id"], "revision": second["revision"] + 1})
+        second_dir = self.folder / "email_drafts" / second["mail_dir"]
+        self.assertTrue(second_dir.is_dir())
+        deleted = run("mail.delete_template", version(second))
+        self.assertEqual(deleted, {"deleted": second["id"]})
+        self.assertFalse(second_dir.exists())
+        self.assertTrue(Path(cv["path"]).is_file())
+        self.assertEqual(run("state", {})["mail_templates"], [])
