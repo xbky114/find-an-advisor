@@ -1,33 +1,20 @@
 """Unified command-line and panel launcher for Find an Advisor."""
 
 import argparse
-from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import sys
 
 from .core import run
+from .workspace import resolve_panel_workspace, use_workspace, validate_workspace_dir
 
 
-@contextmanager
-def _workspace_dir(directory):
-    if not directory:
-        yield None
-        return
-    target = Path(directory).expanduser().resolve()
-    if target.exists() and not target.is_dir():
-        raise ValueError(f"工作区路径不是目录：{target}")
-    target.mkdir(parents=True, exist_ok=True)
-    previous_db = os.environ.get("FAA_DB")
-    os.environ["FAA_DB"] = str(target / "advisor.sqlite3")
-    try:
-        yield target
-    finally:
-        if previous_db is None:
-            os.environ.pop("FAA_DB", None)
-        else:
-            os.environ["FAA_DB"] = previous_db
+def _prepare_explicit_dir(directory):
+    if directory is None:
+        return None
+    target = validate_workspace_dir(directory, create=True)
+    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return target
 
 
 def open_panel(port=0, *, directory=None):
@@ -35,14 +22,16 @@ def open_panel(port=0, *, directory=None):
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    with _workspace_dir(directory):
-        with make_server(port) as server:
-            url = f"http://127.0.0.1:{server.server_port}/"
-            print(url, "  保持窗口打开，按 Ctrl+C 停止。", flush=True)
-            if sys.stdout.isatty():
-                import webbrowser
-                webbrowser.open(url)
-            server.serve_forever()
+    target = _prepare_explicit_dir(directory)
+    resolved = resolve_panel_workspace(target)
+    with make_server(port, workspace=resolved) as server:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        ws_text = f"工作区：{server.workspace_db.parent}" if server.workspace_db is not None else "未选择工作区，请在面板中选择"
+        print(f"{url}   {ws_text}   保持窗口打开，按 Ctrl+C 停止。", flush=True)
+        if sys.stdout.isatty():
+            import webbrowser
+            webbrowser.open(url)
+        server.serve_forever()
 
 
 def main(argv=None):
@@ -71,9 +60,10 @@ def main(argv=None):
             return 1
     try:
         if args.action == "serve":
-            with _workspace_dir(args.directory):
-                from .server import serve
-                serve(8765 if args.port is None else args.port)
+            target = _prepare_explicit_dir(args.directory)
+            resolved = resolve_panel_workspace(target)
+            from .server import serve
+            serve(8765 if args.port is None else args.port, workspace=resolved)
             return 0
         if args.file and args.file != "-":
             data = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
@@ -82,7 +72,11 @@ def main(argv=None):
             data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
         else:
             data = {}
-        with _workspace_dir(args.directory):
+        target = _prepare_explicit_dir(args.directory)
+        if target is not None:
+            with use_workspace(target):
+                result = run(args.action, data)
+        else:
             result = run(args.action, data)
         status = 1 if args.action == "mail.check" and result["status"] in {"blocked", "partial"} else 0
     except KeyboardInterrupt:

@@ -48,9 +48,15 @@ class PackagingMetadata(unittest.TestCase):
 
 
 class UnifiedCliEntryPoint(unittest.TestCase):
-    def _clean_env(self):
+    def _clean_env(self, *, workspaces_file: Path | None = None):
         env = dict(os.environ)
         env.pop("FAA_DB", None)
+        if workspaces_file is not None:
+            env["FAA_WORKSPACES"] = str(workspaces_file)
+            env.pop("FAA_NO_RECENT", None)
+        else:
+            env["FAA_NO_RECENT"] = "1"
+            env.pop("FAA_WORKSPACES", None)
         return env
 
     def test_cli_dispatches_help_context_state_and_dir_flag_via_module_and_run_py(self):
@@ -59,7 +65,8 @@ class UnifiedCliEntryPoint(unittest.TestCase):
             ws = root / "student workspace"
             other_cwd = root / "other"
             other_cwd.mkdir()
-            env = self._clean_env()
+            registry = root / "workspaces.json"
+            env = self._clean_env(workspaces_file=registry)
 
             for cmd_prefix in ([sys.executable, "-B", "-m", "advisor"], [sys.executable, "-B", str(REPO_ROOT / "run.py")]):
                 with self.subTest(cmd_prefix=cmd_prefix):
@@ -119,20 +126,137 @@ class UnifiedCliEntryPoint(unittest.TestCase):
             self.assertEqual(recorded, [(0, None), (9123, str(ws))])
 
     def test_cli_serve_passes_port_and_targets_dir(self):
-        from advisor import cli, workspace
+        from advisor import cli
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp).resolve() / "serve ws"
             observed = []
 
-            def fake_serve(port=8765):
-                observed.append((port, workspace.database_path()))
+            def fake_serve(port=8765, *, workspace=None):
+                observed.append((port, workspace))
 
             with patch("advisor.server.serve", side_effect=fake_serve):
                 status = cli.main(["serve", "--port", "9456", "--dir", str(ws)])
 
             self.assertEqual(status, 0)
             self.assertEqual(observed, [(9456, (ws / "advisor.sqlite3").resolve())])
+
+    def test_cli_dir_records_recent_workspace_without_faa_db_pollution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            ws = root / "recorded_via_dir"
+            other_cwd = root / "empty_cwd"
+            other_cwd.mkdir()
+            fake_home = root / "fake_home"
+            fake_home.mkdir()
+            env = {
+                **self._clean_env(),
+                "HOME": str(fake_home),
+                "USERPROFILE": str(fake_home),
+                "PYTHONPATH": str(REPO_ROOT),
+            }
+            env.pop("FAA_NO_RECENT", None)
+            proc = subprocess.run(
+                [sys.executable, "-B", "-m", "advisor", "context", "--dir", str(ws)],
+                cwd=other_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            default_registry = fake_home / ".config" / "find-an-advisor" / "workspaces.json"
+            self.assertTrue(default_registry.is_file(), "Using --dir must record to recent workspaces (no FAA_DB pollution)")
+            data = json.loads(default_registry.read_text(encoding="utf-8"))
+            self.assertEqual([w["path"] for w in data["workspaces"]], [str(ws)])
+
+    def test_panel_launch_from_empty_dir_auto_opens_recent_and_handles_onboarding(self):
+        from http.client import HTTPConnection
+        import re
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            empty_cwd = root / "empty_desktop_like"
+            empty_cwd.mkdir()
+            recent_ws = root / "summer_app"
+            recent_ws.mkdir()
+            registry = root / "workspaces.json"
+            env = {**self._clean_env(workspaces_file=registry), "PYTHONPATH": str(REPO_ROOT)}
+
+            def start_panel_and_inspect(extra_args):
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", "-m", "advisor", *extra_args],
+                    cwd=empty_cwd,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                )
+                try:
+                    banner_lines = []
+                    url = None
+                    while True:
+                        line = proc.stdout.readline()
+                        if not line:
+                            break
+                        banner_lines.append(line.strip())
+                        m = re.search(r"http://127\.0\.0\.1:(\d+)/", line)
+                        if m:
+                            url = (f"127.0.0.1:{m.group(1)}", line)
+                            # Read one more line if workspace info is printed on a second line,
+                            # or keep single-line banner check.
+                            break
+                    if url is None:
+                        self.fail(f"No URL in banner; stderr={proc.stderr.read()}")
+                    host = url[0]
+                    conn = HTTPConnection(host, timeout=5)
+                    conn.request("GET", "/api/state")
+                    resp = conn.getresponse()
+                    state = json.loads(resp.read())
+                    conn.close()
+                    return "\n".join(banner_lines), state
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    proc.stdout.close()
+                    proc.stderr.close()
+
+            # 1. Empty registry -> onboarding mode, no DB created in empty_cwd
+            banner, state = start_panel_and_inspect(["--port", "0"])
+            self.assertIn("未选择工作区，请在面板中选择", banner)
+            self.assertFalse(state["workspace"]["ready"])
+            self.assertFalse((empty_cwd / "advisor.sqlite3").exists())
+
+            # 2. Seed recent workspace via CLI --dir, then launch panel from empty_cwd -> auto-opens recent_ws
+            seed = subprocess.run(
+                [sys.executable, "-B", "-m", "advisor", "profile.update", "--dir", str(recent_ws)],
+                cwd=empty_cwd,
+                env=env,
+                input=json.dumps({"name": "林舟"}, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(seed.returncode, 0, msg=seed.stderr)
+
+            banner2, state2 = start_panel_and_inspect(["--port", "0"])
+            self.assertIn(str(recent_ws), banner2)
+            self.assertTrue(state2["workspace"]["ready"])
+            self.assertEqual(state2["workspace"]["path"], str(recent_ws))
+            self.assertEqual(state2["profile"]["name"], "林舟")
+            self.assertFalse((empty_cwd / "advisor.sqlite3").exists())
+
+            # 3. `advisor serve --port 0` from empty_cwd also auto-opens recent_ws and prints workspace path
+            banner3, state3 = start_panel_and_inspect(["serve", "--port", "0"])
+            self.assertIn(str(recent_ws), banner3)
+            self.assertTrue(state3["workspace"]["ready"])
+            self.assertEqual(state3["workspace"]["path"], str(recent_ws))
+            self.assertFalse((empty_cwd / "advisor.sqlite3").exists())
 
     def test_cli_dir_rejects_regular_file(self):
         from advisor import cli
@@ -161,7 +285,7 @@ class InstallInterpreterBinding(unittest.TestCase):
 
             subprocess.run(
                 [sys.executable, "-B", str(REPO_ROOT / "install.py"),
-                 "--skills-dir", str(skills_dir), "--scope", "local"],
+                 "--skills-dir", str(skills_dir), "--scope", "local", "--no-shortcut"],
                 cwd=REPO_ROOT,
                 env=env,
                 check=True,
@@ -185,7 +309,7 @@ class InstallInterpreterBinding(unittest.TestCase):
             second_skills = root / "second skills"
             subprocess.run(
                 [sys.executable, "-B", str(dest / "install.py"),
-                 "--skills-dir", str(second_skills), "--scope", "local"],
+                 "--skills-dir", str(second_skills), "--scope", "local", "--no-shortcut"],
                 cwd=dest,
                 env=env,
                 check=True,
@@ -199,6 +323,120 @@ class InstallInterpreterBinding(unittest.TestCase):
                 [str(Path(sys.executable).resolve())],
             )
             self.assertFalse((dest2 / "advisor" / ".python").exists())
+
+
+@unittest.skipUnless(sys.platform == "win32", "Desktop .lnk shortcut is Windows-only")
+class WindowsDesktopShortcut(unittest.TestCase):
+    def _inspect_lnk(self, lnk_path: Path) -> dict:
+        script = (
+            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:FAA_LNK_PATH); "
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            "@{target=$s.TargetPath; workdir=$s.WorkingDirectory; desc=$s.Description} | ConvertTo-Json -Compress"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            env={**os.environ, "FAA_LNK_PATH": str(lnk_path)},
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        return json.loads(proc.stdout)
+
+    def test_install_creates_overwrites_skips_and_warns_on_missing_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            fake_home.mkdir()
+            desktop = root / "fake desktop"
+            desktop.mkdir()
+            skills_dir = root / "skills"
+            fake_bin = root / "fake_bin"
+            fake_bin.mkdir()
+            fake_advisor_exe = fake_bin / "advisor.exe"
+            fake_advisor_exe.write_bytes(b"")
+
+            base_env = {
+                **os.environ,
+                "HOME": str(fake_home),
+                "USERPROFILE": str(fake_home),
+                "FAA_DESKTOP": str(desktop),
+            }
+            base_env.pop("FAA_SKILLS", None)
+
+            # 1. With advisor.exe on PATH -> creates 寻师手册.lnk targeting advisor.exe and neutral WorkingDirectory
+            env_with_exe = {**base_env, "PATH": f"{fake_bin}{os.pathsep}{base_env.get('PATH', '')}"}
+            proc1 = subprocess.run(
+                [sys.executable, "-B", str(REPO_ROOT / "install.py"),
+                 "--skills-dir", str(skills_dir), "--scope", "local"],
+                cwd=REPO_ROOT,
+                env=env_with_exe,
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            dest = skills_dir / "find-an-advisor"
+            lnk = desktop / "寻师手册.lnk"
+            self.assertTrue(lnk.is_file(), msg=f"Expected shortcut at {lnk}; stdout={proc1.stdout} stderr={proc1.stderr}")
+            self.assertEqual([p.name for p in desktop.glob("*.lnk")], ["寻师手册.lnk"])
+            info1 = self._inspect_lnk(lnk)
+            self.assertEqual(Path(info1["target"]).resolve(), fake_advisor_exe.resolve())
+            self.assertEqual(info1["workdir"], "")
+
+            # 2. Re-run in-place WITHOUT advisor.exe on PATH -> idempotently overwrites single shortcut
+            #    (falls back to dest/advisor.cmd unless sys.executable itself has an installed advisor.exe)
+            env_no_fake_bin = {**base_env}
+            subprocess.run(
+                [sys.executable, "-B", str(dest / "install.py"), "--scope", "local"],
+                cwd=dest,
+                env=env_no_fake_bin,
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual([p.name for p in desktop.glob("*.lnk")], ["寻师手册.lnk"])
+            info2 = self._inspect_lnk(lnk)
+            expected_candidates = {
+                (dest / "advisor.cmd").resolve(),
+                (Path(sys.executable).resolve().parent / "Scripts" / "advisor.exe").resolve(),
+                (Path(sys.executable).resolve().parent / "advisor.exe").resolve(),
+            }
+            which_exe = shutil.which("advisor.exe", path=env_no_fake_bin.get("PATH"))
+            if which_exe:
+                expected_candidates.add(Path(which_exe).resolve())
+            self.assertIn(Path(info2["target"]).resolve(), expected_candidates)
+            self.assertEqual(info2["workdir"], "")
+
+            # 3. --no-shortcut skips creating any shortcut
+            empty_desktop = root / "empty_desktop"
+            empty_desktop.mkdir()
+            subprocess.run(
+                [sys.executable, "-B", str(dest / "install.py"), "--scope", "local", "--no-shortcut"],
+                cwd=dest,
+                env={**base_env, "FAA_DESKTOP": str(empty_desktop)},
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(list(empty_desktop.iterdir()), [])
+
+            # 4. Missing desktop directory prints warning and succeeds (returncode 0)
+            missing_desktop = root / "no_such_desktop"
+            proc_missing = subprocess.run(
+                [sys.executable, "-B", str(dest / "install.py"), "--scope", "local"],
+                cwd=dest,
+                env={**base_env, "FAA_DESKTOP": str(missing_desktop)},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(proc_missing.returncode, 0, msg=proc_missing.stderr)
+            combined_out = proc_missing.stdout + proc_missing.stderr
+            self.assertTrue("桌面" in combined_out or "快捷方式" in combined_out, msg=combined_out)
+            self.assertFalse(missing_desktop.exists())
 
 
 @unittest.skipUnless(sys.platform == "win32", "advisor.cmd is Windows-only")
@@ -333,6 +571,7 @@ class WindowsBatchLauncher(unittest.TestCase):
             ws = root / "real workspace"
             env = {k: v for k, v in os.environ.items() if k.upper() != "FAA_DB"}
             env["FAA_PYTHON"] = str(Path(sys.executable).resolve())
+            env["FAA_NO_RECENT"] = "1"
             proc = self._run_cmd(REPO_ROOT / "advisor.cmd", ["context", "--dir", str(ws)], env, root)
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             data = json.loads(proc.stdout)

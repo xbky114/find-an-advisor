@@ -249,5 +249,6 @@ def make_server(port=8765, *, web_root=WWW, workspace=_UNSET):
 
 def serve(port=8765, *, workspace=_UNSET):
     with make_server(port, workspace=workspace) as server:
-        print(f"http://127.0.0.1:{server.server_port}/   按 Ctrl+C 停止", flush=True)
+        ws_text = f"工作区：{server.workspace_db.parent}" if server.workspace_db is not None else "未选择工作区，请在面板中选择"
+        print(f"http://127.0.0.1:{server.server_port}/   {ws_text}   按 Ctrl+C 停止", flush=True)
         server.serve_forever()

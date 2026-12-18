@@ -1,6 +1,6 @@
 # 配置和检查寻师手册的邮箱
 
-写信、审稿和导出 `.eml` 都不需要邮箱。只排查邮箱时，在学生的工作目录运行 `python -m advisor mail.check`，不读写学生档案。
+写信、审稿和导出 `.eml` 都不需要邮箱。只排查邮箱时，在学生的工作目录运行 `advisor mail.check`（未装全局命令时用当前技能目录的 `advisor.cmd` / `run.py`），不读写学生档案。
 
 **首次配置前先明确用途**：如果学生没说清楚，先问一句——**希望邮箱 MCP 只负责收邮件（看导师回信），还是也要能发邮件（需要额外配置 SMTP 和收件人白名单）？** 按学生的选择操作。
 
@@ -10,14 +10,14 @@
 
 寻师手册通过 `FAA_MAIL_MCP` 启动本机 [mcp-email-server 1.20.2](https://pypi.org/project/mcp-email-server/1.20.2/) 的 stdio 服务，无需全局注册。用 `uvx` 隔离客户端（MCP 2.x）和服务端（MCP 1.x）。
 
-Windows 下在技能环境运行 PowerShell（按实际安装位置调整；若当前窗口未读到已有用户变量，先用 `$env:FAA_MAIL_MCP = [Environment]::GetEnvironmentVariable('FAA_MAIL_MCP', 'User')` 载入）：
+Windows 下先激活实际安装寻师手册所用的 Python 环境（如你自己的 Conda 环境、venv，或 `uv` 工具环境），再运行 PowerShell（若当前窗口未读到已有用户变量，先用 `$env:FAA_MAIL_MCP = [Environment]::GetEnvironmentVariable('FAA_MAIL_MCP', 'User')` 载入）：
 
 ```powershell
-conda activate find-an-advisor
-$faa = '<实际技能目录>\advisor.cmd'   # 换成当前 SKILL.md 同目录下的 advisor.cmd 绝对路径
+# 先激活安装寻师手册时使用的 Python 环境（Conda / venv / uv 均可，按实际环境调整）
 $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
 $uvx = Join-Path (Split-Path $python) 'Scripts\uvx.exe'
 if (-not (Test-Path -LiteralPath $uvx)) { $uvx = Join-Path (Split-Path $python) 'uvx.exe' }
+if (-not (Test-Path -LiteralPath $uvx)) { $uvx = (Get-Command uvx -CommandType Application | Select-Object -First 1).Source }
 & $python -m pip show mcp uv
 ```
 
@@ -95,12 +95,13 @@ export FAA_MAIL_MCP="$(python -c 'import json,shutil,sys; print(json.dumps(dict(
 `mail.check` 主要用来检查**发信配置**（仅在本机命令行运行，默认不登录邮箱）。如果学生只配了收信，账户已在管理端启用并完成 `FAA_MAIL_MCP` 绑定即可，不必通过 `mail.check` 的发信项检查。
 
 ```powershell
+# 优先用全局命令 advisor；未安装全局命令时先设 $faa = '<实际技能目录>\advisor.cmd' 并用 & $faa 替换 advisor
 # 检查本地配置、账户状态、Send 权限和白名单
-& $faa mail.check
+advisor mail.check
 # 核对指定发件地址与本次收件人是否在白名单内（仅本地比对）
-@{expected_email=$email; recipients=@('teacher@example.edu')} | ConvertTo-Json -Compress | & $faa mail.check -
+@{expected_email=$email; recipients=@('teacher@example.edu')} | ConvertTo-Json -Compress | advisor mail.check -
 # 首次配置发信、更换授权码或学生要求验证登录时，做一次无投递 SMTP 测试
-@{expected_email=$email; smtp=$true} | ConvertTo-Json -Compress | & $faa mail.check -
+@{expected_email=$email; smtp=$true} | ConvertTo-Json -Compress | advisor mail.check -
 ```
 
 返回结果中的 `status` 含义如下（`partial` 和 `blocked` 退出码为 1，按 `issues` 里的具体提示修复后复查）：
