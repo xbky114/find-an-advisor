@@ -111,6 +111,44 @@ aside{
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
 .workspace-actions{flex:none}
+.path-input-row{display:flex;gap:8px;align-items:stretch}
+.path-input-row input{flex:1}
+.fs-browser{
+  margin-top:10px;border:1px solid var(--rule-strong);background:var(--canvas);
+  display:flex;flex-direction:column;
+}
+.fs-browser[hidden]{display:none}
+.fs-head{
+  display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:8px 10px;border-bottom:1px solid var(--rule);background:var(--paper);
+}
+.fs-shortcuts{gap:4px}
+.fs-chip{font-size:.82rem;min-height:26px;padding:2px 8px}
+.fs-chip.active{background:var(--wash);border-color:var(--rule-strong);color:var(--ink)}
+.fs-crumbs{
+  display:flex;align-items:center;gap:2px;flex-wrap:wrap;
+  padding:6px 10px;border-bottom:1px solid var(--rule-soft);background:var(--paper);
+  font-size:.84rem;
+}
+.fs-crumb{min-height:24px;padding:1px 6px;font-size:.84rem;color:var(--ink-2)}
+.fs-sep{color:var(--faint);user-select:none}
+.fs-list{max-height:230px;overflow:auto;display:flex;flex-direction:column}
+.fs-entry{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;
+  text-align:left;border:0;border-bottom:1px solid var(--rule-soft);background:var(--paper);
+  padding:8px 12px;min-height:36px;
+}
+.fs-entry:last-child{border-bottom:0}
+.fs-entry:hover:not(.restricted){background:var(--wash);border-color:var(--rule-soft)}
+.fs-entry.restricted{color:var(--faint);background:var(--canvas);cursor:not-allowed}
+.fs-name{display:inline-flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fs-empty,.fs-note{padding:14px 12px;text-align:center;font-size:.86rem}
+.fs-foot{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:8px 10px;border-top:1px solid var(--rule);background:var(--paper);
+}
+.fs-current{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.fs-current small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 .onboarding-hero{border-bottom:1px solid var(--rule-strong)}
 .onboarding-grid{margin-top:18px}
 .onboarding-form{margin-top:12px}

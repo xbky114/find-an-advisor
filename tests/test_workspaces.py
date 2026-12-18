@@ -560,6 +560,71 @@ class PanelWorkspaceSwitching(unittest.TestCase):
         self.assertIsNone(data["workspace"]["path"])
         self.assertFalse(ws.exists())
 
+    def test_workspace_browse_lists_dirs_only_marks_db_and_enforces_same_origin(self):
+        base = self.root / "browse_root"
+        alpha = base / "Alpha"
+        with_db = base / "Zebra_With_DB"
+        hidden = base / ".hidden_dir"
+        alpha.mkdir(parents=True)
+        with_db.mkdir(parents=True)
+        hidden.mkdir(parents=True)
+        (with_db / "advisor.sqlite3").write_bytes(b"")
+        (base / "secret.txt").write_text("do not expose files", encoding="utf-8")
+
+        _, host = self._start_server(workspace=None)
+
+        # Cross-origin blocked with 403.
+        status, _ = self._request(
+            host,
+            "/api",
+            {"action": "workspace.browse", "data": {"path": str(base)}},
+            Origin="https://evil.example",
+        )
+        self.assertEqual(status, 403)
+
+        # Same-origin browse lists subdirectories only, puts has_db first, hides dot-dirs and files.
+        status, body = self._request(
+            host,
+            "/api",
+            {"action": "workspace.browse", "data": {"path": str(base)}},
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(Path(data["path"]).resolve(), base.resolve())
+        self.assertTrue(data["can_select"])
+        self.assertFalse(data["has_db"])
+        self.assertEqual([e["name"] for e in data["entries"]], ["Zebra_With_DB", "Alpha"])
+        self.assertTrue(data["entries"][0]["has_db"])
+        self.assertFalse(data["entries"][1]["has_db"])
+        self.assertGreaterEqual(len(data["breadcrumbs"]), 2)
+        self.assertTrue(data["shortcuts"])
+
+        # Browsing SKILL_ROOT marks can_select=False.
+        status, body = self._request(
+            host,
+            "/api",
+            {"action": "workspace.browse", "data": {"path": str(SKILL_ROOT)}},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["can_select"])
+
+        # Browsing __roots__ returns drive list on Windows (or root on POSIX).
+        status, body = self._request(
+            host,
+            "/api",
+            {"action": "workspace.browse", "data": {"path": "__roots__"}},
+        )
+        self.assertEqual(status, 200)
+        roots = json.loads(body)
+        self.assertTrue(roots["entries"])
+        if os.name == "nt":
+            self.assertFalse(roots["can_select"])
+
+        # Non-existent or file path returns 400.
+        for bad in (str(base / "does-not-exist"), str(base / "secret.txt")):
+            status, _ = self._request(host, "/api", {"action": "workspace.browse", "data": {"path": bad}})
+            self.assertEqual(status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

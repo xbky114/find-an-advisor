@@ -280,6 +280,132 @@ def resolve_panel_workspace(explicit_dir: Path | str | None = None) -> Path | No
     return None
 
 
+def _windows_drives() -> list[dict]:
+    drives = []
+    if os.name == "nt":
+        try:
+            import ctypes
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            for idx in range(26):
+                if mask & (1 << idx):
+                    letter = chr(ord("A") + idx)
+                    root = f"{letter}:\\"
+                    drives.append({
+                        "name": f"{letter}:",
+                        "path": root,
+                        "has_db": False,
+                        "restricted": False,
+                    })
+        except Exception:
+            pass
+    return drives
+
+
+def _browse_shortcuts() -> list[dict]:
+    shortcuts = []
+    if os.name == "nt":
+        shortcuts.append({"label": "此电脑", "path": "__roots__"})
+    else:
+        shortcuts.append({"label": "根目录", "path": "/"})
+    home = Path.home().resolve()
+    shortcuts.append({"label": "用户目录", "path": str(home)})
+    for label, candidate in (("文档", home / "Documents"), ("桌面", resolve_desktop())):
+        if candidate is not None and candidate.is_dir():
+            shortcuts.append({"label": label, "path": str(candidate.resolve())})
+    return shortcuts
+
+
+def _breadcrumbs(target: Path) -> list[dict]:
+    crumbs = []
+    for parent in reversed((target, *target.parents)):
+        label = parent.name or parent.anchor or str(parent)
+        crumbs.append({"label": label, "path": str(parent)})
+    return crumbs
+
+
+def browse_directory(raw_path: str | None = None, *, default_path: Path | None = None, limit: int = 300) -> dict:
+    shortcuts = _browse_shortcuts()
+    text = str(raw_path or "").strip()
+    if text == "__roots__":
+        if os.name == "nt":
+            return {
+                "path": "",
+                "parent": None,
+                "can_select": False,
+                "has_db": False,
+                "shortcuts": shortcuts,
+                "breadcrumbs": [{"label": "此电脑", "path": "__roots__"}],
+                "entries": _windows_drives(),
+                "truncated": False,
+            }
+        text = "/"
+    if not text:
+        if default_path is not None and default_path.is_dir():
+            target = default_path.resolve()
+        else:
+            target = Path.home().resolve()
+    else:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise ValueError("文件夹路径包含非法控制字符")
+        try:
+            target = Path(text).expanduser().resolve()
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ValueError("文件夹路径无效") from exc
+        if not target.is_dir():
+            raise ValueError("指定的文件夹不存在或无法访问")
+
+    entries = []
+    truncated = False
+    try:
+        with os.scandir(target) as it:
+            for item in it:
+                name = item.name
+                if name.startswith(".") or name.startswith("$"):
+                    continue
+                try:
+                    if not item.is_dir(follow_symlinks=False):
+                        continue
+                    child = Path(item.path).resolve()
+                    has_db = (child / "advisor.sqlite3").is_file()
+                except OSError:
+                    continue
+                entries.append({
+                    "name": name,
+                    "path": str(child),
+                    "has_db": has_db,
+                    "restricted": _is_in_skill_root(child),
+                })
+    except PermissionError as exc:
+        raise ValueError("没有权限访问该文件夹") from exc
+    except OSError as exc:
+        raise ValueError("无法读取该文件夹内容") from exc
+
+    entries.sort(key=lambda e: (not e["has_db"], e["name"].casefold()))
+    if len(entries) > limit:
+        entries = entries[:limit]
+        truncated = True
+
+    if target.parent == target:
+        parent = "__roots__" if os.name == "nt" else None
+    else:
+        parent = str(target.parent)
+    try:
+        current_has_db = (target / "advisor.sqlite3").is_file()
+    except OSError:
+        current_has_db = False
+
+    return {
+        "path": str(target),
+        "parent": parent,
+        "can_select": not _is_in_skill_root(target),
+        "has_db": current_has_db,
+        "shortcuts": shortcuts,
+        "breadcrumbs": _breadcrumbs(target),
+        "entries": entries,
+        "truncated": truncated,
+    }
+
+
 def safe_name(value, fallback, length=48):
     label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(value or ""))
     label = " ".join(label.split()).strip(". ")[:length].rstrip(". ")

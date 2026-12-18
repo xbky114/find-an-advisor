@@ -12,6 +12,7 @@ from urllib.parse import unquote
 from .core import COLLECTIONS, connect, database_path, get_record, run
 from .panel import is_document, panel_result, update_project
 from .workspace import (
+    browse_directory,
     is_reserved_name,
     list_workspaces,
     record_workspace,
@@ -105,6 +106,10 @@ class Panel(BaseHTTPRequestHandler):
                 raise ValueError("请指定要移除的工作区路径")
             remove_workspace(raw_path)
             return {"workspace": _workspace_info(self._resolve_live_workspace())}
+        if action == "workspace.browse":
+            active_db = self._resolve_live_workspace()
+            default_dir = active_db.parent if active_db is not None and active_db.parent.is_dir() else None
+            return browse_directory(data.get("path"), default_path=default_dir)
         if action == "workspace.refresh":
             return {"workspace": _workspace_info(self._resolve_live_workspace())}
         raise ValueError("未知的工作区操作")
@@ -226,7 +231,7 @@ class Panel(BaseHTTPRequestHandler):
             action, data = payload.get("action"), payload.get("data", {})
             if not isinstance(action, str) or not isinstance(data, dict):
                 raise ValueError("action 须为字符串，data 须为对象")
-            if action in {"workspace.switch", "workspace.remove", "workspace.refresh"}:
+            if action in {"workspace.switch", "workspace.remove", "workspace.refresh", "workspace.browse"}:
                 return self._response(200, self._handle_workspace(action, data))
             if action == "project.update" or action in WEB_ACTIONS or action.startswith("mail."):
                 active_db = self._active_workspace()

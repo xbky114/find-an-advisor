@@ -33,13 +33,68 @@ function workspaceList(recent, currentPath) {
 
 function workspaceDirFields(createChecked = false) {
   return html`<div class="fields">
-    <label class="wide">本机文件夹路径
-      <input type="text" name="path" placeholder="例如：D:\\Applications\\2026暑研 或 ~/advisor-2026" autocomplete="off" required>
-    </label>
+    <div class="wide">
+      <label>本机文件夹路径
+        <div class="path-input-row">
+          <input type="text" name="path" placeholder="例如：D:\\Applications\\2026暑研 或 ~/advisor-2026" autocomplete="off" required>
+          ${button('浏览文件夹', 'toggleFsBrowser', '', '', 'folder')}
+        </div>
+      </label>
+      <div class="fs-browser" data-fs-browser hidden></div>
+    </div>
     <label class="check wide">
       <input type="checkbox" name="create" ${createChecked ? 'checked' : ''}>目录不存在时自动新建
     </label>
   </div>`
+}
+
+function renderFsBrowser(container, data) {
+  const crumbs = data.breadcrumbs || []
+  const shortcuts = data.shortcuts || []
+  const entries = data.entries || []
+  show(container, html`
+    <div class="fs-head">
+      <div class="row fs-shortcuts">
+        ${shortcuts.map(s => html`<button type="button" class="plain fs-chip ${data.path === s.path || (s.path === '__roots__' && !data.path) ? 'active' : ''}" data-action="fsNavigate" data-key="${s.path}">${s.label}</button>`)}
+      </div>
+      <div class="row">
+        ${data.parent ? html`<button type="button" class="plain" data-action="fsNavigate" data-key="${data.parent}">上一级</button>` : ''}
+        <button type="button" class="plain" data-action="closeFsBrowser" aria-label="收起目录浏览">${icon('close')}</button>
+      </div>
+    </div>
+    <div class="fs-crumbs" aria-label="当前路径">
+      ${crumbs.map((c, idx) => html`${idx > 0 ? html`<span class="fs-sep">/</span>` : ''}<button type="button" class="plain fs-crumb" data-action="fsNavigate" data-key="${c.path}">${c.label}</button>`)}
+    </div>
+    <div class="fs-list" role="list">
+      ${entries.length ? entries.map(item => item.restricted
+        ? html`<div class="fs-entry restricted" role="listitem">
+            <span class="fs-name">${icon('folder')}${item.name}</span>
+            ${badge('技能目录不可选', 'neutral')}
+          </div>`
+        : html`<button type="button" class="fs-entry" role="listitem" data-action="fsNavigate" data-key="${item.path}">
+            <span class="fs-name">${icon('folder')}${item.name}</span>
+            <span class="row">${item.has_db ? badge('已有档案') : ''}${icon('right')}</span>
+          </button>`)
+        : html`<div class="fs-empty muted">此目录下没有子文件夹</div>`}
+      ${data.truncated ? html`<div class="fs-note muted">仅显示前 300 个子文件夹，可在上方输入完整路径。</div>` : ''}
+    </div>
+    <div class="fs-foot">
+      <div class="fs-current" title="${data.path || '请选择磁盘'}">
+        <small>${data.path || '请先选择一个磁盘进入'}</small>
+        ${data.has_db ? badge('已有档案') : ''}
+      </div>
+      <div class="row">
+        <button type="button" data-action="fsPick" data-key="${data.path}" ${!data.can_select || !data.path ? 'disabled' : ''}>填入路径</button>
+        <button type="button" class="primary" data-action="fsOpen" data-key="${data.path}" ${!data.can_select || !data.path ? 'disabled' : ''}>直接打开此目录</button>
+      </div>
+    </div>`)
+}
+
+async function loadFsBrowser(container, path = '') {
+  container.hidden = false
+  show(container, html`<div class="fs-empty muted">正在读取本机文件夹…</div>`)
+  const data = await api('workspace.browse', path ? {path} : {})
+  renderFsBrowser(container, data)
 }
 
 function onboarding() {
@@ -236,6 +291,48 @@ actions.removeWorkspace = async path => {
   applyWorkspaceUpdate(result.workspace)
   if (dialog.open) renderWorkspaceModal()
   notice('已从最近列表移除（未删除磁盘文件）')
+}
+
+actions.toggleFsBrowser = async (_key, control) => {
+  const form = control.closest('form')
+  const box = form?.querySelector('[data-fs-browser]')
+  if (!box) return
+  if (!box.hidden) {
+    box.hidden = true
+    return
+  }
+  const typed = form.elements.path?.value?.trim() || ''
+  try {
+    await loadFsBrowser(box, typed)
+  } catch {
+    await loadFsBrowser(box, '')
+  }
+}
+
+actions.closeFsBrowser = (_key, control) => {
+  const box = control.closest('[data-fs-browser]')
+  if (box) box.hidden = true
+}
+
+actions.fsNavigate = async (path, control) => {
+  const box = control.closest('[data-fs-browser]')
+  if (!box) return
+  await loadFsBrowser(box, path)
+}
+
+actions.fsPick = (path, control) => {
+  const form = control.closest('form')
+  const box = control.closest('[data-fs-browser]')
+  if (form?.elements?.path && path) {
+    form.elements.path.value = path
+    form.elements.path.focus()
+  }
+  if (box) box.hidden = true
+}
+
+actions.fsOpen = async path => {
+  if (!path) return
+  await switchToWorkspace(path, false)
 }
 
 document.addEventListener('submit', async e => {
