@@ -72,7 +72,7 @@ class SkillDirectoryPortability(unittest.TestCase):
             # 1. Install into ~/.codex/skills with --scope local -> installs under ~/.codex/skills/find-an-advisor/third_party/.installed
             subprocess.run(
                 [sys.executable, "-B", str(REPO_ROOT / "install.py"),
-                 "--skills-dir", str(codex_skills), "--scope", "local"],
+                 "--skills-dir", str(codex_skills), "--scope", "local", "--no-shortcut"],
                 cwd=REPO_ROOT, env=env, check=True,
             )
             installed = codex_skills / "find-an-advisor"
@@ -83,7 +83,7 @@ class SkillDirectoryPortability(unittest.TestCase):
             # 2. Run install.py from inside ~/.codex/skills/find-an-advisor WITHOUT --skills-dir and --scope local:
             #    must remain in-place under ~/.codex/skills/find-an-advisor and never touch ~/.agents.
             subprocess.run(
-                [sys.executable, "-B", str(installed / "install.py"), "--scope", "local"],
+                [sys.executable, "-B", str(installed / "install.py"), "--scope", "local", "--no-shortcut"],
                 cwd=installed, env=env, check=True,
             )
             self.assertFalse((fake_home / ".agents").exists())
@@ -100,7 +100,7 @@ class SkillDirectoryPortability(unittest.TestCase):
             # 3. Run install.py from inside ~/.codex/skills/find-an-advisor WITHOUT --skills-dir and --scope global:
             #    find-an-advisor stays in ~/.codex/skills, while unspecified global upstreams go to ~/.agents/skills.
             subprocess.run(
-                [sys.executable, "-B", str(installed / "install.py"), "--scope", "global"],
+                [sys.executable, "-B", str(installed / "install.py"), "--scope", "global", "--no-shortcut"],
                 cwd=installed, env=env, check=True,
             )
             self.assertFalse((agents_skills / "find-an-advisor").exists())
@@ -120,7 +120,7 @@ class SkillDirectoryPortability(unittest.TestCase):
             #    and stays self-contained if the directory is relocated to ~/.claude/skills.
             subprocess.run(
                 [sys.executable, "-B", str(installed / "install.py"),
-                 "--skills-dir", str(codex_skills), "--scope", "global"],
+                 "--skills-dir", str(codex_skills), "--scope", "global", "--no-shortcut"],
                 cwd=installed, env=env, check=True,
             )
             for src in upstreams.SOURCES.values():
@@ -147,6 +147,17 @@ class SkillDirectoryPortability(unittest.TestCase):
             text = doc.read_text(encoding="utf-8")
             self.assertNotIn(".agents\\skills", text, msg=f"Hardcoded .agents path in {doc.name}")
             self.assertNotIn(".agents/skills", text, msg=f"Hardcoded .agents path in {doc.name}")
+            self.assertNotIn("conda activate find-an-advisor", text, msg=f"Hardcoded conda env in {doc.name}")
+
+        skill_text = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("advisor ", skill_text)
+
+        core_text = (REPO_ROOT / "references" / "core.md").read_text(encoding="utf-8")
+        self.assertIn("--dir", core_text)
+        self.assertIn("advisor context", core_text)
+
+        mail_text = (REPO_ROOT / "references" / "mail-setup.md").read_text(encoding="utf-8")
+        self.assertIn("advisor mail.check", mail_text)
 
 
 if __name__ == "__main__":

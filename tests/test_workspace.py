@@ -14,7 +14,7 @@ from advisor.core import run
 class Workspace(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(patch.dict(os.environ, FAA_DB="", FAA_MAIL_MCP=""))
+        self.enterContext(patch.dict(os.environ, FAA_DB="", FAA_MAIL_MCP="", FAA_NO_RECENT="1"))
         self.enterContext(chdir(self.root))
         self.today = date.today().strftime("%Y%m%d")
         self.mail = self.root / "email_drafts" / self.today

@@ -2,10 +2,87 @@ import {mail} from './mail.js'
 import {faculty} from './faculty.js'
 import {contacts,compare} from './contacts.js'
 import {explore} from './explore.js'
-import {actions, api, ConnectionError, html, icon, show, main, state, replaceState, dialog} from './ui.js'
+import {actions, api, badge, button, ConnectionError, date, dialog, html, icon, main, modal, notice, replaceState, resetTransient, show, state} from './ui.js'
 import {profile, projectReminder} from './profile.js'
 
 const pages = {home:['概览', overview], profile:['个人档案', profile], explore:["研究探索", explore], faculty:['导师名单',faculty], mail:['材料与邮件',mail], contacts:["面试跟进", contacts], compare:["课题组对比", compare]}
+
+function workspaceList(recent, currentPath) {
+  if (!recent.length) {
+    return html`<p class="muted">还没有最近使用过的工作区。请在下方输入本机文件夹路径打开或新建。</p>`
+  }
+  return html`<div class="workspace-list">${recent.map(item => {
+    const active = Boolean(currentPath && item.path === currentPath)
+    return html`<div class="workspace-item ${active ? 'current' : ''} ${item.exists ? '' : 'missing'}">
+      <div class="workspace-info">
+        <div class="row">
+          <b>${item.name}</b>
+          ${active ? badge('当前') : ''}
+          ${!item.exists ? badge('目录已移动或删除', 'warn') : (!item.has_db ? badge('尚无档案', 'neutral') : '')}
+        </div>
+        <small class="workspace-path" title="${item.path}">${item.path}</small>
+        ${item.last_opened ? html`<small class="muted">最近打开：${date(item.last_opened)}</small>` : ''}
+      </div>
+      <div class="row workspace-actions">
+        ${item.exists && !active ? button('打开', 'switchWorkspace', item.path) : ''}
+        ${!active ? button('移除', 'removeWorkspace', item.path, 'plain danger') : ''}
+      </div>
+    </div>`
+  })}</div>`
+}
+
+function workspaceDirFields(createChecked = false) {
+  return html`<div class="fields">
+    <label class="wide">本机文件夹路径
+      <input type="text" name="path" placeholder="例如：D:\\Applications\\2026暑研 或 ~/advisor-2026" autocomplete="off" required>
+    </label>
+    <label class="check wide">
+      <input type="checkbox" name="create" ${createChecked ? 'checked' : ''}>目录不存在时自动新建
+    </label>
+  </div>`
+}
+
+function onboarding() {
+  const ws = state.workspace || {recent: []}
+  const recent = ws.recent || []
+  return html`<header class="split">
+      <div><h1>选择申请工作区</h1><p>所有档案、导师名单与套磁草稿均保存在你指定的本机文件夹内。</p></div>
+      <div class="row">${button('刷新列表', 'refresh', '', '', 'refresh')}</div>
+    </header>
+    <div class="hero onboarding-hero">
+      <div class="intro">
+        <div class="eyebrow">WORKSPACE SETUP</div>
+        <h2>先选定一个本机文件夹</h2>
+        <p>为避免在桌面或技能目录悄悄生成空数据库，面板在选定工作区前不会写入任何文件。</p>
+      </div>
+    </div>
+    <div class="columns onboarding-grid">
+      <section>
+        <div class="split"><h2>打开或新建本地文件夹</h2></div>
+        <form class="stack onboarding-form" data-workspace-form>
+          ${workspaceDirFields(true)}
+          <div role="alert"></div>
+          <div class="row">
+            <button type="submit" class="primary">${icon('folder')}打开工作区</button>
+          </div>
+        </form>
+      </section>
+      <section>
+        <div class="split"><h2>或者先在对话中建档</h2></div>
+        <div class="brief">
+          <span class="symbol">${icon('explore')}</span>
+          <div>
+            <h3>和助手一起整理申请资料</h3>
+            <p>在你准备存放申请资料的文件夹里让助手建立档案或查找导师后，该目录会自动出现在这里，点击「刷新列表」即可一键进入。</p>
+          </div>
+        </div>
+      </section>
+    </div>
+    ${recent.length ? html`<section>
+      <div class="split"><h2>最近工作区</h2><small class="muted">移除记录不会删除磁盘文件</small></div>
+      ${workspaceList(recent, null)}
+    </section>` : ''}`
+}
 
 function overview() {
   const {profile:p,contacts,teachers,drafts,interests} = state
@@ -57,9 +134,17 @@ function overview() {
 }
 function renderMenu(route) {
   const menu = document.querySelector('aside')
-  const p = state.profile
+  const p = state.profile || {}
+  const ws = state.workspace
   show(menu,html`<a class="brand" href="#home"><img src="logo.svg" alt="" width="38" height="38">
       <div><b>寻师手册</b><small>Find an Advisor</small></div></a>
+    ${ws ? html`<div class="workspace-bar ${ws.ready ? '' : 'empty-ws'}" title="${ws.path || '尚未选择工作区目录'}">
+      <div class="workspace-meta">
+        <span class="workspace-label">${icon('folder')}工作区</span>
+        <b>${ws.ready ? (ws.name || ws.path) : '未选择工作区'}</b>
+      </div>
+      <button type="button" class="plain workspace-trigger" data-action="workspaceModal">切换</button>
+    </div>` : ''}
     <nav>${Object.entries(pages).map(([key,[name]]) =>
       html`${key==='profile' || key==='faculty' ? html`<span class="group">${key==='profile' ? '自我探索' : '联系与选择'}</span>` : ''}
       <a href="#${key}" aria-current="${key === route ? 'page' : 'false'}">${icon(key)}${name}</a>`)}</nav>
@@ -69,21 +154,117 @@ function renderMenu(route) {
       <div><b>${p.name || '我的档案'}</b><small>${[p.school,p.grade].filter(Boolean).join(' · ') || '编辑个人资料'}</small></div>${icon('right')}</a>`)
   const nav = menu.querySelector('nav')
   const current = nav.querySelector('[aria-current=page]')
-  nav.scrollLeft = current.offsetLeft + current.offsetWidth/2 - nav.offsetWidth/2
+  if (current) nav.scrollLeft = current.offsetLeft + current.offsetWidth/2 - nav.offsetWidth/2
 }
+
+async function renderCurrent(hash) {
+  const route = Object.hasOwn(pages, hash) ? hash : 'home'
+  const [title, render] = pages[route]
+  renderMenu(route)
+  if (state.workspace && !state.workspace.ready) {
+    document.title = '选择工作区 · 寻师手册'
+    show(main, onboarding())
+    return
+  }
+  document.title = title + ' · 寻师手册'
+  const content = await render()
+  if (content && location.hash.slice(1) === hash) show(main, content)
+}
+
+async function switchToWorkspace(path, create = false) {
+  const snapshot = await api('workspace.switch', {path, create})
+  if (dialog.open) dialog.close()
+  resetTransient()
+  window.scrollTo(0, 0)
+  replaceState(snapshot)
+  await renderCurrent(location.hash.slice(1))
+  notice('已切换至「' + (snapshot.workspace?.name || path) + '」')
+}
+
+async function submitWorkspaceForm(form) {
+  const path = form.elements.path.value.trim()
+  const create = form.elements.create.checked
+  await switchToWorkspace(path, create)
+}
+
+function applyWorkspaceUpdate(workspace) {
+  if (workspace) state.workspace = workspace
+  const hash = location.hash.slice(1)
+  const route = Object.hasOwn(pages, hash) ? hash : 'home'
+  renderMenu(route)
+  if (state.workspace && !state.workspace.ready) show(main, onboarding())
+}
+
+function renderWorkspaceModal() {
+  const ws = state.workspace || {ready: false, path: null, recent: []}
+  modal('切换工作区', html`
+    <article class="stack">
+      <div class="split">
+        <h3>最近工作区</h3>
+        <div class="row">
+          <small class="muted">移除仅清理列表，不删除磁盘文件</small>
+          ${button('刷新列表', 'refreshWorkspaces', '', 'plain', 'refresh')}
+        </div>
+      </div>
+      ${workspaceList(ws.recent || [], ws.ready ? ws.path : null)}
+    </article>
+    <article class="stack">
+      <h3>打开或新建其他目录</h3>
+      ${workspaceDirFields(false)}
+    </article>`, submitWorkspaceForm, '打开目录')
+}
+
+actions.workspaceModal = async () => {
+  const result = await api('workspace.refresh', {})
+  applyWorkspaceUpdate(result.workspace)
+  renderWorkspaceModal()
+}
+
+actions.refreshWorkspaces = async () => {
+  const result = await api('workspace.refresh', {})
+  applyWorkspaceUpdate(result.workspace)
+  if (dialog.open) renderWorkspaceModal()
+  notice('已刷新工作区列表')
+}
+
+actions.switchWorkspace = async path => {
+  await switchToWorkspace(path, false)
+}
+
+actions.removeWorkspace = async path => {
+  const result = await api('workspace.remove', {path})
+  applyWorkspaceUpdate(result.workspace)
+  if (dialog.open) renderWorkspaceModal()
+  notice('已从最近列表移除（未删除磁盘文件）')
+}
+
+document.addEventListener('submit', async e => {
+  const form = e.target.closest('form[data-workspace-form]')
+  if (!form || form.inert) return
+  e.preventDefault()
+  const alertBox = form.querySelector('[role=alert]')
+  if (alertBox) alertBox.textContent = ''
+  try {
+    form.inert = true
+    await submitWorkspaceForm(form)
+  } catch (err) {
+    if (alertBox) alertBox.textContent = err.message
+    else notice(err.message, true)
+  } finally {
+    form.inert = false
+  }
+})
+
 actions.reload = () => location.reload()
 actions.refresh = async () => {
   const hash = location.hash.slice(1)
   const route = Object.hasOwn(pages, hash) ? hash : 'home'
-  const [title, render] = pages[route]
+  const [title] = pages[route]
   try {
     const snapshot = await api()
     if (location.hash.slice(1) !== hash) return
     replaceState(snapshot)
-    renderMenu(route)
-    document.title = title + ' · 寻师手册'
-    const content = await render()
-    if (content && location.hash.slice(1) === hash) show(main, content)
+    await renderCurrent(hash)
   } catch (err) {
     if (location.hash.slice(1) !== hash) return
     if (err instanceof ConnectionError) {

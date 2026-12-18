@@ -1,10 +1,11 @@
-import {actions, badge, button, edit, empty, facts, heading, html, icon, label, link as webLink, main, modal, options, repr, show, split, state, write} from './ui.js'
+import {actions, badge, button, edit, empty, facts, heading, html, icon, label, link as webLink, main, modal, onReset, options, repr, show, split, state, write} from './ui.js'
 
 const matches = {hit:'命中',miss:'未命中',unknown:'信息不足'}
 const labels = {name:'姓名',school:'学校',department:'院系',title:'职称',research:'研究方向',email:'邮箱',homepage:'个人主页',url:'院系介绍页',
   match:'方向判断',directions:'匹配方向',evidence:'判断依据',note:'备注'}
 const initial = {match:'hit', q:'', unit:'', direction:'', fav:false}
 let filter = {...initial}
+onReset(() => { filter = {...initial} })
 const unit = t => [t.school,t.department].filter(Boolean).join(' · ') || '未填院系'
 const get = id => state.teachers.find(t => t.id === id)
 const status = t => badge(label(matches,t.match),t.match === 'hit' ? '' : t.match === 'miss' ? 'neutral' : 'warn')
