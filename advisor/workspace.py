@@ -1,21 +1,234 @@
 """Readable local paths shared by the CLI and panel. Never use input as a path."""
+import json
 import os
 import re
-from datetime import date
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import date, datetime, timezone
 from itertools import count
 from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 
+SKILL_ROOT = Path(__file__).resolve().parents[1]
+MAX_RECENT_WORKSPACES = 20
+_DB_SUFFIXES = {".sqlite3", ".sqlite", ".db"}
+_RESERVED_RE = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$", re.IGNORECASE)
+_ACTIVE_DB: ContextVar[Path | None] = ContextVar("_ACTIVE_DB", default=None)
+_REGISTRY_LOCK = threading.Lock()
+
+
+def _is_reserved_name(name: str) -> bool:
+    if not name:
+        return False
+    if hasattr(os.path, "isreserved") and os.path.isreserved(name):
+        return True
+    return bool(_RESERVED_RE.match(name.rstrip(" .")))
+
+
+def _normkey(path: Path | str) -> str:
+    return os.path.normcase(str(path))
+
 
 def database_path() -> Path:
+    active = _ACTIVE_DB.get()
+    if active is not None:
+        return active
     explicit = os.environ.get("FAA_DB")
     return (Path(explicit).expanduser() if explicit else Path.cwd() / "advisor.sqlite3").resolve()
+
+
+@contextmanager
+def use_workspace(db_or_dir: Path | str | None):
+    if db_or_dir is None:
+        target = None
+    else:
+        resolved = Path(db_or_dir).expanduser().resolve()
+        target = resolved / "advisor.sqlite3" if resolved.is_dir() else resolved
+    token = _ACTIVE_DB.set(target)
+    try:
+        yield target
+    finally:
+        _ACTIVE_DB.reset(token)
+
+
+def _registry_path() -> Path:
+    override = os.environ.get("FAA_WORKSPACES")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".config" / "find-an-advisor" / "workspaces.json"
+
+
+def _read_registry() -> list[dict]:
+    reg_path = _registry_path()
+    try:
+        raw = json.loads(reg_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return []
+    items = raw.get("workspaces") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return []
+    entries = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
+            continue
+        key = _normkey(item["path"])
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append({
+            "path": item["path"],
+            "name": item.get("name") if isinstance(item.get("name"), str) and item["name"] else Path(item["path"]).name or item["path"],
+            "last_opened": item.get("last_opened") if isinstance(item.get("last_opened"), str) else "",
+        })
+    entries.sort(key=lambda e: e.get("last_opened", ""), reverse=True)
+    return entries[:MAX_RECENT_WORKSPACES]
+
+
+def _write_registry(entries: list[dict]) -> None:
+    reg_path = _registry_path()
+    reg_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    payload = json.dumps({"workspaces": entries[:MAX_RECENT_WORKSPACES]}, ensure_ascii=False, indent=2).encode("utf-8")
+    atomic_write(reg_path, payload)
+
+
+def _is_ignored_workspace(folder: Path) -> bool:
+    key = _normkey(folder)
+    if key == _normkey(SKILL_ROOT):
+        return True
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        return False
+    desktops = [home / "Desktop", home / "OneDrive" / "Desktop"]
+    return any(key == _normkey(d) for d in desktops)
+
+
+def record_workspace(path: Path | str, *, explicit: bool = False) -> bool:
+    if os.environ.get("FAA_NO_RECENT") == "1":
+        return False
+    if os.environ.get("FAA_DB") and not os.environ.get("FAA_WORKSPACES"):
+        return False
+    resolved = Path(path).expanduser().resolve()
+    if resolved.is_file():
+        resolved = resolved.parent
+    if not explicit and _is_ignored_workspace(resolved):
+        return False
+    entry = {
+        "path": str(resolved),
+        "name": resolved.name or str(resolved),
+        "last_opened": datetime.now(timezone.utc).isoformat(),
+    }
+    key = _normkey(resolved)
+    with _REGISTRY_LOCK:
+        entries = [item for item in _read_registry() if _normkey(item["path"]) != key]
+        entries.insert(0, entry)
+        entries.sort(key=lambda e: e.get("last_opened", ""), reverse=True)
+        _write_registry(entries[:MAX_RECENT_WORKSPACES])
+    return True
+
+
+def list_workspaces() -> list[dict]:
+    with _REGISTRY_LOCK:
+        entries = _read_registry()
+    result = []
+    for item in entries:
+        folder = Path(item["path"])
+        try:
+            exists = folder.is_dir()
+            has_db = exists and (folder / "advisor.sqlite3").is_file()
+        except OSError:
+            exists = False
+            has_db = False
+        result.append({
+            "path": item["path"],
+            "name": item["name"],
+            "last_opened": item["last_opened"],
+            "exists": exists,
+            "has_db": has_db,
+        })
+    return result
+
+
+def remove_workspace(path: Path | str) -> bool:
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    keys = {_normkey(raw)}
+    try:
+        keys.add(_normkey(Path(raw).expanduser().resolve()))
+    except (OSError, ValueError, RuntimeError):
+        pass
+    with _REGISTRY_LOCK:
+        entries = _read_registry()
+        kept = [item for item in entries if _normkey(item["path"]) not in keys]
+        if len(kept) == len(entries):
+            return False
+        _write_registry(kept)
+    return True
+
+
+def validate_workspace_dir(raw_path: str, *, create: bool = False) -> Path:
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError("工作区路径不能为空")
+    text = raw_path.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("工作区路径包含非法控制字符")
+    win_path = PureWindowsPath(text)
+    for part in win_path.parts:
+        if part == win_path.anchor or part in ("", ".", "..", "/", "\\"):
+            continue
+        if _is_reserved_name(part):
+            raise ValueError("工作区路径不能包含系统保留名称")
+    try:
+        target = Path(text).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError("工作区路径无效") from exc
+    for part in target.parts:
+        if part == target.anchor:
+            continue
+        if _is_reserved_name(part):
+            raise ValueError("工作区路径不能包含系统保留名称")
+    if _normkey(target) == _normkey(SKILL_ROOT):
+        raise ValueError("不能将技能代码目录作为工作区")
+    if (target.exists() or target.is_symlink()) and not target.is_dir():
+        raise ValueError("目标路径不是文件夹")
+    if not create:
+        if not target.is_dir():
+            raise ValueError("指定的文件夹不存在；如需新建请勾选创建目录")
+    else:
+        for parent in target.parents:
+            if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                raise ValueError("上级路径包含普通文件，无法创建文件夹")
+    return target
+
+
+def resolve_panel_workspace(explicit_dir: Path | str | None = None) -> Path | None:
+    if explicit_dir is not None and str(explicit_dir).strip():
+        resolved = Path(explicit_dir).expanduser().resolve()
+        if resolved.is_file() or resolved.suffix.lower() in _DB_SUFFIXES:
+            return resolved
+        return resolved / "advisor.sqlite3"
+    explicit_db = os.environ.get("FAA_DB")
+    if explicit_db:
+        return Path(explicit_db).expanduser().resolve()
+    cwd = Path.cwd().resolve()
+    cwd_db = cwd / "advisor.sqlite3"
+    if _normkey(cwd) != _normkey(SKILL_ROOT) and cwd_db.is_file():
+        return cwd_db.resolve()
+    for item in list_workspaces():
+        if item["exists"] and item["has_db"]:
+            candidate = Path(item["path"]).resolve()
+            if _normkey(candidate) != _normkey(SKILL_ROOT):
+                return (candidate / "advisor.sqlite3").resolve()
+    return None
 
 
 def safe_name(value, fallback, length=48):
     label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(value or ""))
     label = " ".join(label.split()).strip(". ")[:length].rstrip(". ")
-    return label if label and not PureWindowsPath(label).is_reserved() else fallback
+    return label if label and not _is_reserved_name(label) else fallback
 
 
 def directory(name):

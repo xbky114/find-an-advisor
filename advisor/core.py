@@ -8,7 +8,7 @@ from importlib import import_module
 from uuid import uuid4
 
 from .coverage import coverage_summary
-from .workspace import database_path, project
+from .workspace import database_path, project, record_workspace
 
 
 COLLECTIONS = (
@@ -52,6 +52,10 @@ def connect() -> sqlite3.Connection:
         kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
         PRIMARY KEY (kind, id)
     )""")
+    try:
+        record_workspace(path.parent)
+    except OSError:
+        pass
     return db
 
 

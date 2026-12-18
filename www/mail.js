@@ -1,4 +1,4 @@
-import {actions, api, badge, button, dialog, edit, empty, fields, heading, html, label, main, modal, notice, options, show, state, values, write} from './ui.js'
+import {actions, api, badge, button, dialog, edit, empty, fields, heading, html, label, main, modal, notice, onReset, options, show, state, values, write} from './ui.js'
 
 const fileKinds = {cv:'简历',transcript:'成绩单',ppt:'科研汇报',other:'其他材料'}
 const kinds = {...fileKinds,letter:'套磁信'}
@@ -16,6 +16,7 @@ const editable = d => supportsTemplates() && (d.status === 'draft' || d.status =
 const draft = id => state.drafts.find(d => d.id === id)
 const checked = (node,key) => [...node.querySelectorAll('input[name="'+key+'"]:checked')].map(c => c.value)
 let selected = null
+onReset(() => { selected = null })
 
 function uploadFields() {
   return html`<div class="row upload">
