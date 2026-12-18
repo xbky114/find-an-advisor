@@ -2,30 +2,38 @@
 
 ## 运行命令
 
-在学生的工作目录运行命令。其他手册里写的 `python -m advisor <命令>` 是简写：
+在学生的工作目录运行命令，或加 `--dir <工作区目录>` 从任意目录定位工作区。其他手册里写的 `python -m advisor <命令>` 是简写：
 
-- Windows（PowerShell）：用技能目录下的 `advisor.cmd`，如 `& $faa context`。
-- 其他系统：用专用环境的 Python 运行 `python "/实际技能目录/run.py" context`。
+- **首选（已全局安装 `advisor`）**：直接运行 `advisor <命令>`，如 `advisor context`、`advisor context --dir "<工作区路径>"`。
+- **回退（未安装全局命令）**：
+  - Windows（PowerShell）：用当前 `SKILL.md` 同目录下的 `advisor.cmd`，如 `& $faa context`。
+  - 其他系统：用安装寻师手册的 Python 环境运行 `python "/实际技能目录/run.py" context`。
 
-写入时传一个 UTF-8 JSON 对象。用 `-` 从标准输入读取，或传私有临时文件的路径。比如学生明确更正年级后，运行 `'{"grade":"大三"}' | & $faa profile.update -`。示例中的 ID 换成实际值。
+写入时传一个 UTF-8 JSON 对象。用 `-` 从标准输入读取，或传私有临时文件的路径。比如学生明确更正年级后，运行 `'{"grade":"大三"}' | advisor profile.update -`（回退入口同理）。示例中的 ID 换成实际值。
 
 成功时返回结果。失败通常返回 `{"error":"…"}` 和非零退出码。`mail.check` 退出码为 1 时也要读检查报告。
 
-## 使用面板
+## 使用面板与工作区切换
 
-运行 `& $faa` 或 `python "/实际技能目录/run.py"`，程序会选端口并尝试打开浏览器。要固定端口，可运行 `python -m advisor serve --port 8765` 后打开[本机面板](http://127.0.0.1:8765/)。端口占用就换一个。
+运行 `advisor`（未装全局命令时运行 `& $faa` 或 `python "/实际技能目录/run.py"`），程序会自动选端口并尝试打开浏览器；Windows 安装后也可直接双击桌面上的“寻师手册”快捷方式启动。要固定端口，可运行 `advisor serve --port 8765`（支持 `--dir <路径>`）后打开[本机面板](http://127.0.0.1:8765/)，端口占用就换一个。
+
+- **自动工作区解析**：启动面板时按 `--dir` 参数 → `FAA_DB` 环境变量 → 当前目录已有 `advisor.sqlite3` → 最近使用过的有效工作区依次定位；全机尚无工作区时进入引导态，不会在空目录、桌面或技能目录静默创建空数据库。
+- **面板内切换工作区**：侧边栏顶部展示当前工作区名称与路径，可直接下拉切换到其他历史工作区、移除已失效的历史记录，或选择“打开或新建其他目录”在不重启服务的情况下切换。
 
 ## 读取和更新
 
 `context` 返回 `profile`、`preferences` 和 `interests`。新档案的 `profile` 是 `{}`。
 
-下例读取档案和已有体验。
+下例读取档案和已有体验（优先用全局命令 `advisor`，未安装时将 `advisor` 替换为 `$faa`）：
 
 ```powershell
-$faa = '<实际技能目录>\advisor.cmd'   # 换成当前 SKILL.md 同目录下的 advisor.cmd 绝对路径
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-& $faa context
-& $faa state | ConvertFrom-Json | Select-Object -ExpandProperty experiences
+advisor context
+advisor state | ConvertFrom-Json | Select-Object -ExpandProperty experiences
+
+# 未安装全局命令时的回退入口：
+# $faa = '<实际技能目录>\advisor.cmd'   # 换成当前 SKILL.md 同目录下的 advisor.cmd 绝对路径
+# & $faa context
 ```
 
 需要完整记录时查 `state`，结果太长就在本机筛选。`profile` 和 `coverage_summary` 是对象，后者汇总各院系完成情况和失败总数。其他字段都是数组。
@@ -40,7 +48,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 |---|---|---|
 | `context` | 读取档案、偏好和兴趣（不含历史） | 本页 |
 | `state` | 读取工作区全部记录与覆盖汇总 | 本页 |
-| `serve` | 启动本地 Web 面板（支持 `--port`） | 本页 |
+| `serve` | 启动本地 Web 面板（支持 `--port`、`--dir`） | 本页 |
 | `profile.update` | 新建或更新学生基本资料与项目经历 | [profile.md](profile.md) |
 | `preference.update` | 新增或修改选组偏好 | [preferences.md](preferences.md) |
 | `interest.update` | 记录或更新研究方向兴趣 | [explorer.md](explorer.md) |
