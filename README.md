@@ -19,7 +19,7 @@
 
 > *以下展示均使用虚构示例档案与脱敏数据。*
 
-https://github.com/user-attachments/assets/bb8878ab-18e9-43bc-a695-864ae82d3662
+https://github.com/user-attachments/assets/375e5bde-0120-4c70-95ee-b6dd0d4793b3
 
 ### 01 · 先花十分钟体验，再决定尝试什么研究方向
 
