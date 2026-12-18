@@ -154,26 +154,35 @@
 
 ## 快速安装
 
-完整流程使用 **Python 3.12**（仅使用档案与本地面板时，Python 3.11+ 标准库即可启动）。在仓库根目录执行：
+完整流程需要 **Python 3.12+**（只用档案和本地面板时，Python 3.11+ 标准库也能启动）。在仓库根目录任选一种方式安装：
+
+**使用 Conda 或 venv：**
 
 ```powershell
-conda create -n your-env python=3.12 pip
+conda create -n your-env python=3.12 pip   # 没有 Conda 可改用 python -m venv .venv
 conda activate your-env
-python -m pip install -r requirements.txt
+pip install -e .
 python install.py
 ```
 
-> 没有 Conda 时可用 `python -m venv .venv` 创建虚拟环境，激活后运行后两条命令即可。首次运行 `python install.py` 会离线安装本技能，并一次性询问内置的三个辅助技能仅供本技能使用还是安装到同级技能目录：
-> - 若仓库已放在某个 Agent 的 `skills` 目录内（如 `~/.agents/skills/find-an-advisor`、`~/.codex/skills/find-an-advisor`、`~/.claude/skills/find-an-advisor`），直接运行 `python install.py` 会默认原地安装。
-> - 若从其他目录运行，默认安装到 `~/.agents/skills`，也可通过 `python install.py --skills-dir ~/.codex/skills` 等参数指定任意 Agent 的技能目录。
+**使用 `uv`：**
+
+```powershell
+uv tool install -e . # pip install -e .
+python install.py
+```
+
+> 需加 `-e`（可编辑模式）安装以注册全局命令 `advisor`。运行 `python install.py` 会离线完成以下配置：
+> - 在 Windows 桌面创建“寻师手册”快捷方式（不需要可加 `--no-shortcut`）。
+> - 询问内置的三个辅助技能仅供本技能使用，还是全局安装（可通过 `--scope local` 或 `--scope global` 提前指定；选全局且未传 `--skills-dir` 时默认装到 `~/.agents/skills`）。
 
 ### 两种打开方式（实时同步）
 
-* **在对话中调用**：在支持本地 Skill 的 Agent（Antigravity、Claude Code、Codex、Cursor 等）中加载 `find-an-advisor`（或直接指向 [SKILL.md](SKILL.md)），用自然语言提需求即可。
-* **直接打开本地面板**：无需先启动 Agent，在你存放申请资料的文件夹下运行：
-  * Windows：调用 [advisor.cmd](advisor.cmd) 的完整路径（如 `& "<你的技能目录>\advisor.cmd"`） 
-  * macOS / Linux：`python "/你的技能目录/run.py"`
-  * 浏览器会自动打开本地面板，按 `Ctrl+C` 停止服务。
+* **在对话中调用**：在支持本地 Skill 的 Agent（Antigravity、Claude Code、Codex、Cursor 等）里加载 `find-an-advisor`（或直接指向 [SKILL.md](SKILL.md)），直接提需求即可。
+* **直接打开本地面板**（不用先启动 Agent）：
+  * **Windows**：直接双击桌面上的「寻师手册」快捷方式。
+  * **命令行（全平台）**：安装全局命令后，在任意目录运行 `advisor` 即可自动选端口并打开浏览器（也支持 `advisor --dir "<目录>"` 指定工作区）。
+  * 面板打开后，侧边栏顶部可随时切换工作区；保持终端窗口开启，按 `Ctrl+C` 停止服务。
 
 ---
 
@@ -192,14 +201,6 @@ python install.py
 | 准备面谈、模拟面试与选组 | “导师约我聊聊项目。先模拟面试，再列我需要核实的事。” | [面试与对比](references/interview.md) |
 | *可选*：整理简历或汇报材料 | “用我已确认的经历做一份中文 CV。” | [材料流程](references/materials.md) |
 
-### 日常配合节奏
-
-* **对话负责重活，面板负责审阅与决策**：让 Agent 去查官网、跑方向体验、起草套磁模板、做模拟面试；自己打开本地面板浏览全量名单、修正个别字段、审核每封草稿、登记回信并并列对比课题组。对话更新后在面板左下角点一次「刷新数据」即可同步。
-* **套磁发信四步安全流**：
-  1. **起草通用模板**：无需提前选好导师，先在对话或面板里反复改顺篇幅、语气和附件。
-  2. **确认定稿**：确认最新版后点击定稿；后续改动需重新定稿。
-  3. **生成逐人草稿**：按本次名单自动添加称谓、锁定附件，并标出缺失或重复邮箱。**定稿和生成草稿均不会发送任何邮件。**
-  4. **逐封审核后再投递**：可只导出可编辑的 `.eml` 自行发送，或在配置本地邮件服务后逐封核对确认发送。
 
 ---
 
@@ -223,54 +224,44 @@ python install.py
 ## 详细的安装和使用问题
 
 <details>
-<summary><b>1. 工作目录与本地文件结构</b></summary>
+<summary><b>1. 工作目录、工作区切换与本地文件结构</b></summary>
 
 <br>
 
-在哪个文件夹下启动，数据库与产物就保存在哪个文件夹下，不同目录彼此独立。以工作目录 `D:\申请` 为例（仅在用到对应功能时才创建子目录）：
+不同工作区的数据库和产物互相独立。以工作目录 `D:\申请` 为例，用到哪项功能才建对应子目录：
 
 ```text
 申请/
 ├── advisor.sqlite3                   # 本机主数据库（档案、名单、草稿、交流记录）
 ├── CV/中文简历_20261216/              # 简历任务（input、work、output）
-├── PPT/<proj>_<date>/         # 汇报项目PPT
+├── PPT/<proj>_<date>/                # 汇报项目 PPT
 ├── email_drafts/<date>/
 │   ├── 模板.txt
 │   ├── 附件/
-│   ├── 记录表.csv                    # 仅记录已发送记录
+│   ├── 记录表.csv                    # 仅记录已发邮件
 │   └── 导出/                         # 按需生成的 .eml 草稿
 ├── 附件库/                           # 登记的成绩单、简历副本等
-└── experience/<direction>_<date>/      # 方向体验留存
+└── experience/<direction>_<date>/    # 方向体验留存
 ```
 
-* 同日多次邮件批次依次记为 `20261216_<n>`。
-* 显式设置环境变量 `FAA_DB` 可指向其他位置的 SQLite 文件（此时其父目录作为数据工作区）。请确保 Agent 与本地面板使用同一工作目录或相同的 `FAA_DB`。
+* **自动定位工作区**：启动面板时按 `--dir` 参数 → `FAA_DB` 环境变量 → 当前目录已有 `advisor.sqlite3` → 最近用过的有效工作区依次查找。整台机器还没有工作区时，面板会进入引导页让你选目录，不会在空目录、桌面或技能目录里偷偷建空库。
+* **面板内切换**：侧边栏顶部显示当前工作区名称和路径，点「切换」不用重启服务就能切到其他历史工作区、移除失效记录，或者打开/新建其他目录。
+* **其他说明**：同日多次邮件批次依次记为 `20261216_<n>`。
 
 </details>
 
 <details>
-<summary><b>2. 无 Conda 安装、指定 Python 解释器与固定端口</b></summary>
+<summary><b>2. 解释器查找与固定端口</b></summary>
 
 <br>
 
-**使用 venv 安装（无 Conda）：**
+**Windows 解释器查找顺序（`advisor.cmd`）：**
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1   # macOS / Linux 使用: source .venv/bin/activate
-python -m pip install -r requirements.txt
-python install.py
-```
-
-完整依赖清单见 [requirements.txt](requirements.txt)（已经包含 [third_party/requirements.txt](third_party/requirements.txt)）。
-
-**Windows 指定解释器（`FAA_PYTHON`）：**
-
-面板启动命令`advisor.cmd` 会依次查找环境变量 `FAA_PYTHON`、当前用户 `.conda\environments.txt` 中的 `find-an-advisor` 环境、技能目录下的 `.venv`。若提示找不到解释器，可在 PowerShell 中显式指定：
+[advisor.cmd](advisor.cmd) 按以下顺序查找 Python：`FAA_PYTHON` 环境变量 → 技能目录下的 `.python`（由 `install.py` 自动写入）→ 技能目录下的 `.venv\Scripts\python.exe` → 当前激活的 `VIRTUAL_ENV` → 当前激活的 `CONDA_PREFIX`。提示找不到解释器时，在目标 Python 环境下重跑一次 `python install.py`，或在 PowerShell 里手动指定：
 
 ```powershell
 $env:FAA_PYTHON = '你的环境路径\python.exe'
-$faa = '<你的技能目录>\advisor.cmd'   # 按实际安装位置替换（如 ~/.agents/skills 或 ~/.codex/skills 下）
+$faa = '<你的技能目录>\advisor.cmd'   # 换成实际安装路径
 & $faa context   # 查看当前工作区档案，不写入示例数据
 & $faa           # 启动本地面板
 ```
@@ -278,10 +269,11 @@ $faa = '<你的技能目录>\advisor.cmd'   # 按实际安装位置替换（如 
 **固定面板端口：**
 
 ```bash
-python "/你的技能目录/run.py" serve --port 8765
+advisor serve --port 8765
+# 未安装全局命令时：python "<实际技能目录>/run.py" serve --port 8765
 ```
 
-启动后手动访问 `http://127.0.0.1:8765/`。
+同样支持 `--dir "<目录>"`，启动后访问 `http://127.0.0.1:8765/`。
 
 </details>
 
@@ -290,14 +282,13 @@ python "/你的技能目录/run.py" serve --port 8765
 
 <br>
 
-* 查导师依赖 `requests`、`beautifulsoup4` 与 `playwright`。
-* **Windows** 机器已安装 Edge 时可直接复用，无需额外下载浏览器；**macOS / Linux** 或无 Edge 环境请运行：
+* **Windows** 已装 Edge 时直接复用，不用另外下浏览器；**macOS / Linux** 或没装 Edge 的环境运行：
 
 ```bash
 python -m playwright install chromium
 ```
 
-* 面板里的「重新匹配」仅基于已抓取的本地资料做初筛；需要联网补查新院系或逐人核实时，请在对话里交由助手继续。
+* 面板里的「重新匹配」只拿本地已有资料做初筛；要联网补查新院系或逐人核实，请在对话里交给助手继续。
 
 </details>
 
@@ -306,15 +297,16 @@ python -m playwright install chromium
 
 <br>
 
-* **仅导出可编辑 `.eml`**：无需配置任何邮箱账号，在「材料与邮件 → 统一审核」即可导出本地草稿，拖入常用邮箱客户端手动发送。
-* **本机发信配置（邮件 MCP）**：如需审核后直接发信，请要求agent帮助配置可发信的MCP。邮箱密码或授权码只在本地邮件服务自己的管理页输入，不会写入数据库。配置完成后可在同一环境运行：
+* **只导出可编辑 `.eml`**：不用配邮箱，在「材料与邮件 → 统一审核」导出本地草稿，拖进常用邮箱客户端手动发即可。
+* **本机发信配置（邮件 MCP）**：需要审核后直接发信时，在对话里让 Agent 帮忙配置邮件 MCP。密码或授权码只在本地邮件服务自己的管理页输入，不进数据库。配完在同一环境运行：
 
 ```bash
-python -m advisor mail.check
+advisor mail.check
+# 未安装全局命令时：python -m advisor mail.check
 ```
 
-检查账户与发信权限后重启面板即可。默认不登录 SMTP，不自动读信，也不自动发信。
-* **群发附件规则**：在「材料与邮件」上传简历、成绩单等通用文件（单文件上限 25 MiB，本机独立保存副本）。编辑模板时可为整批统一勾选；已有草稿也可多选后点击「统一设置附件」替换或清空，并重新审核。标记为某位导师专属的文件会被系统锁定，无法群发给其他导师。
+检查账户和发信权限后重启面板即可。默认不登录 SMTP，不读信，也不发信。
+* **群发附件规则**：在「材料与邮件」上传简历、成绩单等通用文件（单文件上限 25 MiB，本机独立留副本）。编辑模板时统一勾一次；已有草稿也可多选后点「统一设置附件」替换或清空，改完需重新审核。标成某位导师专属的文件会被锁定，不能群发给别人。
 
 </details>
 
@@ -323,15 +315,15 @@ python -m advisor mail.check
 
 <br>
 
-安装包已离线内置以下三个 MIT 许可的辅助技能，安装时可传 `--scope local`（仅本技能使用）或 `--scope global`（安装到同级技能目录），无需启动时联网拉取：
+安装包已离线内置三个 MIT 许可的辅助技能，启动时不用联网拉取：
 
 | 技能 | 用途 | 使用建议与说明 |
 | :--- | :--- | :--- |
-| **cv-skill** | 核实经历并编译中英文学术简历（PDF + LaTeX 源码） | 需先在档案中补全并确认个人经历；编译环境检查见 [third_party/README.md](third_party/README.md#简历环境)。已有 PDF/DOCX 简历可直接作为附件上传。 |
-| **PPT Master** | 按授权资料生成可编辑科研汇报（PPTX） | 通用型演示文稿制作工具，建议在提供较完整的项目图文与结构要求后使用。 |
-| **Interview Coach** | 自我介绍与科研追问模拟面试 | 练习与反馈记录独立保存在本机。 |
+| **cv-skill** | 核实经历并编译中英文学术简历（PDF + LaTeX 源码） | 先在档案里补全并确认个人经历；编译环境检查见 [third_party/README.md](third_party/README.md#简历环境)。已有 PDF/DOCX 简历可直接当附件上传。 |
+| **PPT Master** | 按授权资料生成可编辑科研汇报（PPTX） | 通用型演示文稿工具，建议先给足项目图文和结构要求再用。 |
+| **Interview Coach** | 自我介绍与科研追问模拟面试 | 练习和反馈记录单独保存在本机。 |
 
-详细版本哈希、可选依赖、字体与许可证说明见 [third_party/README.md](third_party/README.md)。
+版本哈希、可选依赖、字体和许可证见 [third_party/README.md](third_party/README.md)。
 
 </details>
 
@@ -340,8 +332,8 @@ python -m advisor mail.check
 
 <br>
 
-* **隐私与本机安全**：档案、记录与材料路径在本机明文保存；本地面板仅监听 `127.0.W0.1`，但本机其他进程仍可能访问，请在可信设备上使用并在结束后按 `Ctrl+C` 关闭服务。个人简历、真实通信记录与凭据切勿提交至公开仓库。
-* **运行自动化自检**：如需验证档案经历保护、附件隔离与发信安全拦截，可在完整环境下运行（全程使用临时数据与模拟邮箱，不连接真实账户）：
+* **隐私与本机安全**：档案、记录和材料路径在本机明文保存。本地面板只监听 `127.0.0.1`，但本机其他进程仍能访问，请在可信设备上使用，用完按 `Ctrl+C` 关掉服务。简历、真实往来和凭据不要提交到公开仓库。
+* **运行自动化自检**：想核对经历保护、附件隔离和发信拦截时，在完整环境下运行（全程用临时数据和模拟邮箱，不连真实账户）：
 
 ```bash
 python -m unittest discover -s tests
