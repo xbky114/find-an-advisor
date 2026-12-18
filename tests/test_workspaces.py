@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -15,9 +16,11 @@ from advisor.server import make_server
 from advisor.workspace import (
     SKILL_ROOT,
     database_path,
+    is_reserved_name,
     list_workspaces,
     record_workspace,
     remove_workspace,
+    resolve_desktop,
     resolve_panel_workspace,
     use_workspace,
     validate_workspace_dir,
@@ -166,6 +169,69 @@ class WorkspaceRegistry(unittest.TestCase):
                 resolve_panel_workspace(ws_explicit),
                 ws_explicit / "advisor.sqlite3",
             )
+
+    def test_db_suffix_directory_and_nonexistent_dir_resolution(self):
+        dir_named_db = self.root / "research.db"
+        dir_named_db.mkdir()
+        nonexistent_dir = self.root / "future_workspace"
+        nonexistent_db = self.root / "custom.sqlite3"
+
+        self.assertEqual(
+            resolve_panel_workspace(dir_named_db),
+            dir_named_db / "advisor.sqlite3",
+        )
+        with use_workspace(dir_named_db):
+            self.assertEqual(database_path(), dir_named_db / "advisor.sqlite3")
+        with use_workspace(nonexistent_dir):
+            self.assertEqual(database_path(), nonexistent_dir / "advisor.sqlite3")
+        with use_workspace(nonexistent_db):
+            self.assertEqual(database_path(), nonexistent_db)
+
+    def test_validate_workspace_dir_rejects_relative_and_skill_root_subdirs(self):
+        with self.assertRaisesRegex(ValueError, "请输入完整的本地文件夹绝对路径"):
+            validate_workspace_dir("relative_subdir", create=True, require_absolute=True)
+        with self.assertRaisesRegex(ValueError, "请输入完整的本地文件夹绝对路径"):
+            validate_workspace_dir(".", create=False, require_absolute=True)
+
+        for skill_sub in (SKILL_ROOT / "advisor", SKILL_ROOT / "www", SKILL_ROOT / "new_nested"):
+            with self.subTest(skill_sub=skill_sub):
+                with self.assertRaises(ValueError):
+                    validate_workspace_dir(str(skill_sub), create=True, require_absolute=True)
+
+        fake_home = self.root / "tilde_home"
+        fake_home.mkdir()
+        with patch("pathlib.Path.home", return_value=fake_home), patch.dict(
+            os.environ, {"HOME": str(fake_home), "USERPROFILE": str(fake_home)}
+        ):
+            resolved = validate_workspace_dir("~/advisor-2026", create=True, require_absolute=True)
+            self.assertEqual(resolved, fake_home / "advisor-2026")
+
+        self.assertTrue(is_reserved_name("CON"))
+        self.assertTrue(is_reserved_name("nul.txt"))
+        self.assertFalse(is_reserved_name("advisor"))
+
+    def test_record_workspace_skips_head_rewrite_and_ignores_localized_desktops(self):
+        ws = self.root / "head_ws"
+        ws.mkdir()
+        self.assertTrue(record_workspace(ws))
+        with patch("advisor.workspace.atomic_write") as mock_write:
+            self.assertFalse(record_workspace(ws))
+            mock_write.assert_not_called()
+
+        custom_desktop = self.root / "custom_desktop"
+        custom_desktop.mkdir()
+        with patch.dict(os.environ, {"FAA_DESKTOP": str(custom_desktop)}):
+            self.assertEqual(resolve_desktop(), custom_desktop)
+            self.assertFalse(record_workspace(custom_desktop))
+
+        fake_home = self.root / "zh_home"
+        zh_desktop = fake_home / "桌面"
+        od_zh_desktop = fake_home / "OneDrive" / "桌面"
+        zh_desktop.mkdir(parents=True)
+        od_zh_desktop.mkdir(parents=True)
+        with patch.dict(os.environ, {"FAA_DESKTOP": ""}), patch("pathlib.Path.home", return_value=fake_home):
+            self.assertFalse(record_workspace(zh_desktop))
+            self.assertFalse(record_workspace(od_zh_desktop))
 
 
 class PanelWorkspaceSwitching(unittest.TestCase):
@@ -394,6 +460,105 @@ class PanelWorkspaceSwitching(unittest.TestCase):
                 self.assertEqual(status, 200)
         self.assertTrue(locked_db.is_file())
         self.assertFalse(real_index.exists())
+
+    def test_workspace_refresh_returns_fresh_disk_status_and_blocks_cross_origin(self):
+        ws_a = self.root / "refresh_a"
+        ws_b = self.root / "refresh_b"
+        ws_c = self.root / "refresh_c"
+        ws_a.mkdir()
+        ws_b.mkdir()
+        ws_c.mkdir()
+
+        _, host = self._start_server(workspace=ws_a)
+        status, _ = self._request(host, "/api", {"action": "profile.update", "data": {"name": "林舟"}})
+        self.assertEqual(status, 200)
+
+        # Simulate external changes on disk: ws_b recorded then deleted, ws_c added externally
+        record_workspace(ws_b)
+        shutil.rmtree(ws_b)
+        with use_workspace(ws_c):
+            run("profile.update", {"name": "外部新增"})
+
+        status, _ = self._request(
+            host,
+            "/api",
+            {"action": "workspace.refresh", "data": {}},
+            Origin="https://evil.example",
+        )
+        self.assertEqual(status, 403)
+
+        status, body = self._request(host, "/api", {"action": "workspace.refresh", "data": {}})
+        self.assertEqual(status, 200)
+        ws_info = json.loads(body)["workspace"]
+        self.assertTrue(ws_info["ready"])
+        self.assertEqual(ws_info["path"], str(ws_a))
+        by_path = {item["path"]: item for item in ws_info["recent"]}
+        self.assertTrue(by_path[str(ws_a)]["exists"])
+        self.assertTrue(by_path[str(ws_a)]["has_db"])
+        self.assertFalse(by_path[str(ws_b)]["exists"])
+        self.assertFalse(by_path[str(ws_b)]["has_db"])
+        self.assertTrue(by_path[str(ws_c)]["exists"])
+        self.assertTrue(by_path[str(ws_c)]["has_db"])
+
+    def test_workspace_switch_rejects_relative_and_skill_root_subdirs_and_writes_once(self):
+        ws = self.root / "single_write_ws"
+        ws.mkdir()
+        _, host = self._start_server(workspace=None)
+
+        for rel in ("relative_folder", ".", "..\\sibling"):
+            with self.subTest(rel=rel):
+                status, body = self._request(
+                    host,
+                    "/api",
+                    {"action": "workspace.switch", "data": {"path": rel, "create": True}},
+                )
+                self.assertEqual(status, 400)
+                self.assertIn("请输入完整的本地文件夹绝对路径", json.loads(body)["error"])
+
+        for skill_sub in (str(SKILL_ROOT / "advisor"), str(SKILL_ROOT / "www")):
+            with self.subTest(skill_sub=skill_sub):
+                status, _ = self._request(
+                    host,
+                    "/api",
+                    {"action": "workspace.switch", "data": {"path": skill_sub, "create": False}},
+                )
+                self.assertEqual(status, 400)
+
+        import advisor.workspace as ws_mod
+        real_atomic_write = ws_mod.atomic_write
+        write_calls = []
+
+        def counting_write(path, data):
+            write_calls.append(Path(path))
+            return real_atomic_write(path, data)
+
+        with patch("advisor.workspace.atomic_write", side_effect=counting_write):
+            status, _ = self._request(
+                host,
+                "/api",
+                {"action": "workspace.switch", "data": {"path": str(ws), "create": False}},
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(write_calls), 1)
+
+    def test_deleted_active_workspace_returns_onboarding_without_recreating_dir(self):
+        ws = self.root / "ephemeral_ws"
+        ws.mkdir()
+        _, host = self._start_server(workspace=ws)
+
+        status, _ = self._request(host, "/api", {"action": "profile.update", "data": {"name": "临时"}})
+        self.assertEqual(status, 200)
+        self.assertTrue((ws / "advisor.sqlite3").is_file())
+
+        shutil.rmtree(ws)
+        self.assertFalse(ws.exists())
+
+        status, body = self._request(host, "/api/state")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertFalse(data["workspace"]["ready"])
+        self.assertIsNone(data["workspace"]["path"])
+        self.assertFalse(ws.exists())
 
 
 if __name__ == "__main__":

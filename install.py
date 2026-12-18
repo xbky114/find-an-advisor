@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 
+from advisor.workspace import resolve_desktop
+
 SOURCE = Path(__file__).resolve().parent
 FILES = ("SKILL.md", "README.md", "advisor.cmd", "run.py", "install.py", "requirements.txt", "pyproject.toml")
 DIRECTORIES = ("advisor", "assets", "references", "www", "third_party")
@@ -24,30 +26,14 @@ def resolve_target(skills_dir=None, source=SOURCE):
     return None, skills / "find-an-advisor"
 
 
-def resolve_desktop() -> Path:
-    override = os.environ.get("FAA_DESKTOP")
-    if override:
-        return Path(override).expanduser()
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            buf = ctypes.create_unicode_buffer(260)
-            # CSIDL_DESKTOPDIRECTORY = 0x0010
-            if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0010, None, 0, buf) == 0 and buf.value:
-                return Path(buf.value)
-        except Exception:
-            pass
-    return Path.home() / "Desktop"
-
-
 def resolve_shortcut_target(dest: Path) -> Path:
     which_exe = shutil.which("advisor.exe")
     if which_exe and Path(which_exe).is_file():
-        return Path(which_exe).resolve()
-    py_dir = Path(sys.executable).resolve().parent
+        return Path(os.path.abspath(which_exe))
+    py_dir = Path(os.path.abspath(sys.executable)).parent
     for candidate in (py_dir / "Scripts" / "advisor.exe", py_dir / "advisor.exe"):
         if candidate.is_file():
-            return candidate.resolve()
+            return Path(os.path.abspath(candidate))
     return Path(dest).resolve() / "advisor.cmd"
 
 
@@ -122,7 +108,7 @@ def main():
     if args.scope:
         command.extend(["--scope", args.scope])
     subprocess.run(command, cwd=dest, check=True)
-    (dest / ".python").write_text(f"{Path(sys.executable).resolve()}\n", encoding="utf-8")
+    (dest / ".python").write_text(f"{Path(os.path.abspath(sys.executable))}\n", encoding="utf-8")
     print(f"寻师手册已安装到 {dest}")
     if not args.no_shortcut:
         shortcut = create_desktop_shortcut(dest)

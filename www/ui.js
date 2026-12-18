@@ -47,7 +47,6 @@ const paths = {
   search: 'M17.25 10.75a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0ZM15.35 15.35 20 20',
   trash: 'M4 6.5h16M9.5 6.5V4.75A1.25 1.25 0 0 1 10.75 3.5h2.5a1.25 1.25 0 0 1 1.25 1.25V6.5m3.5 0-.8 12.1a2 2 0 0 1-2 1.9H8.8a2 2 0 0 1-2-1.9L6 6.5M10 10.75v5.5M14 10.75v5.5',
   folder: 'M3.5 5.5h6l2 2H20.5v11h-17Z',
-  swap: 'M7 8h13m0 0-3-3m3 3-3 3M17 16H4m0 0 3-3m-3 3 3 3',
 }
 export function icon(key) {
   return html`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[key]}"/></svg>`

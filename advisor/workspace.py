@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sys
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,7 +19,7 @@ _ACTIVE_DB: ContextVar[Path | None] = ContextVar("_ACTIVE_DB", default=None)
 _REGISTRY_LOCK = threading.Lock()
 
 
-def _is_reserved_name(name: str) -> bool:
+def is_reserved_name(name: str) -> bool:
     if not name:
         return False
     if hasattr(os.path, "isreserved") and os.path.isreserved(name):
@@ -28,6 +29,43 @@ def _is_reserved_name(name: str) -> bool:
 
 def _normkey(path: Path | str) -> str:
     return os.path.normcase(str(path))
+
+
+def _is_in_skill_root(path: Path) -> bool:
+    return _normkey(path) == _normkey(SKILL_ROOT) or path.is_relative_to(SKILL_ROOT)
+
+
+def _to_db_path(resolved: Path) -> Path:
+    if resolved.is_dir():
+        return resolved / "advisor.sqlite3"
+    if resolved.is_file() or resolved.suffix.lower() in _DB_SUFFIXES:
+        return resolved
+    return resolved / "advisor.sqlite3"
+
+
+def resolve_desktop() -> Path:
+    override = os.environ.get("FAA_DESKTOP")
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            # CSIDL_DESKTOPDIRECTORY = 0x0010
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0010, None, 0, buf) == 0 and buf.value:
+                return Path(buf.value)
+        except Exception:
+            pass
+    home = Path.home()
+    for candidate in (
+        home / "Desktop",
+        home / "桌面",
+        home / "OneDrive" / "Desktop",
+        home / "OneDrive" / "桌面",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return home / "Desktop"
 
 
 def database_path() -> Path:
@@ -44,7 +82,7 @@ def use_workspace(db_or_dir: Path | str | None):
         target = None
     else:
         resolved = Path(db_or_dir).expanduser().resolve()
-        target = resolved / "advisor.sqlite3" if resolved.is_dir() else resolved
+        target = _to_db_path(resolved)
     token = _ACTIVE_DB.set(target)
     try:
         yield target
@@ -94,14 +132,24 @@ def _write_registry(entries: list[dict]) -> None:
 
 
 def _is_ignored_workspace(folder: Path) -> bool:
-    key = _normkey(folder)
-    if key == _normkey(SKILL_ROOT):
+    if _is_in_skill_root(folder):
         return True
+    key = _normkey(folder)
+    desktops: list[Path] = []
+    try:
+        desktops.append(resolve_desktop().resolve())
+    except (OSError, RuntimeError):
+        pass
     try:
         home = Path.home().resolve()
+        desktops.extend([
+            home / "Desktop",
+            home / "桌面",
+            home / "OneDrive" / "Desktop",
+            home / "OneDrive" / "桌面",
+        ])
     except (OSError, RuntimeError):
-        return False
-    desktops = [home / "Desktop", home / "OneDrive" / "Desktop"]
+        pass
     return any(key == _normkey(d) for d in desktops)
 
 
@@ -115,14 +163,17 @@ def record_workspace(path: Path | str, *, explicit: bool = False) -> bool:
         resolved = resolved.parent
     if not explicit and _is_ignored_workspace(resolved):
         return False
-    entry = {
-        "path": str(resolved),
-        "name": resolved.name or str(resolved),
-        "last_opened": datetime.now(timezone.utc).isoformat(),
-    }
     key = _normkey(resolved)
     with _REGISTRY_LOCK:
-        entries = [item for item in _read_registry() if _normkey(item["path"]) != key]
+        existing = _read_registry()
+        if not explicit and existing and _normkey(existing[0]["path"]) == key:
+            return False
+        entry = {
+            "path": str(resolved),
+            "name": resolved.name or str(resolved),
+            "last_opened": datetime.now(timezone.utc).isoformat(),
+        }
+        entries = [item for item in existing if _normkey(item["path"]) != key]
         entries.insert(0, entry)
         entries.sort(key=lambda e: e.get("last_opened", ""), reverse=True)
         _write_registry(entries[:MAX_RECENT_WORKSPACES])
@@ -169,7 +220,7 @@ def remove_workspace(path: Path | str) -> bool:
     return True
 
 
-def validate_workspace_dir(raw_path: str, *, create: bool = False) -> Path:
+def validate_workspace_dir(raw_path: str, *, create: bool = False, require_absolute: bool = False) -> Path:
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError("工作区路径不能为空")
     text = raw_path.strip()
@@ -179,19 +230,25 @@ def validate_workspace_dir(raw_path: str, *, create: bool = False) -> Path:
     for part in win_path.parts:
         if part == win_path.anchor or part in ("", ".", "..", "/", "\\"):
             continue
-        if _is_reserved_name(part):
+        if is_reserved_name(part):
             raise ValueError("工作区路径不能包含系统保留名称")
     try:
-        target = Path(text).expanduser().resolve()
+        expanded = Path(text).expanduser()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError("工作区路径无效") from exc
+    if require_absolute and not expanded.is_absolute():
+        raise ValueError("请输入完整的本地文件夹绝对路径")
+    try:
+        target = expanded.resolve()
     except (OSError, ValueError, RuntimeError) as exc:
         raise ValueError("工作区路径无效") from exc
     for part in target.parts:
         if part == target.anchor:
             continue
-        if _is_reserved_name(part):
+        if is_reserved_name(part):
             raise ValueError("工作区路径不能包含系统保留名称")
-    if _normkey(target) == _normkey(SKILL_ROOT):
-        raise ValueError("不能将技能代码目录作为工作区")
+    if _is_in_skill_root(target):
+        raise ValueError("不能将技能代码目录或其子目录作为工作区")
     if (target.exists() or target.is_symlink()) and not target.is_dir():
         raise ValueError("目标路径不是文件夹")
     if not create:
@@ -207,20 +264,18 @@ def validate_workspace_dir(raw_path: str, *, create: bool = False) -> Path:
 def resolve_panel_workspace(explicit_dir: Path | str | None = None) -> Path | None:
     if explicit_dir is not None and str(explicit_dir).strip():
         resolved = Path(explicit_dir).expanduser().resolve()
-        if resolved.is_file() or resolved.suffix.lower() in _DB_SUFFIXES:
-            return resolved
-        return resolved / "advisor.sqlite3"
+        return _to_db_path(resolved)
     explicit_db = os.environ.get("FAA_DB")
     if explicit_db:
         return Path(explicit_db).expanduser().resolve()
     cwd = Path.cwd().resolve()
     cwd_db = cwd / "advisor.sqlite3"
-    if _normkey(cwd) != _normkey(SKILL_ROOT) and cwd_db.is_file():
+    if not _is_in_skill_root(cwd) and cwd_db.is_file():
         return cwd_db.resolve()
     for item in list_workspaces():
         if item["exists"] and item["has_db"]:
             candidate = Path(item["path"]).resolve()
-            if _normkey(candidate) != _normkey(SKILL_ROOT):
+            if not _is_in_skill_root(candidate):
                 return (candidate / "advisor.sqlite3").resolve()
     return None
 
@@ -228,7 +283,7 @@ def resolve_panel_workspace(explicit_dir: Path | str | None = None) -> Path | No
 def safe_name(value, fallback, length=48):
     label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(value or ""))
     label = " ".join(label.split()).strip(". ")[:length].rstrip(". ")
-    return label if label and not _is_reserved_name(label) else fallback
+    return label if label and not is_reserved_name(label) else fallback
 
 
 def directory(name):

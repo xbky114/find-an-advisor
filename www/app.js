@@ -25,10 +25,21 @@ function workspaceList(recent, currentPath) {
       </div>
       <div class="row workspace-actions">
         ${item.exists && !active ? button('打开', 'switchWorkspace', item.path) : ''}
-        ${button('移除', 'removeWorkspace', item.path, 'plain danger')}
+        ${!active ? button('移除', 'removeWorkspace', item.path, 'plain danger') : ''}
       </div>
     </div>`
   })}</div>`
+}
+
+function workspaceDirFields(createChecked = false) {
+  return html`<div class="fields">
+    <label class="wide">本机文件夹路径
+      <input type="text" name="path" placeholder="例如：D:\\Applications\\2026暑研 或 ~/advisor-2026" autocomplete="off" required>
+    </label>
+    <label class="check wide">
+      <input type="checkbox" name="create" ${createChecked ? 'checked' : ''}>目录不存在时自动新建
+    </label>
+  </div>`
 }
 
 function onboarding() {
@@ -49,12 +60,7 @@ function onboarding() {
       <section>
         <div class="split"><h2>打开或新建本地文件夹</h2></div>
         <form class="stack onboarding-form" data-workspace-form>
-          <label>本机文件夹路径
-            <input type="text" name="path" placeholder="例如：D:\\Applications\\2026暑研 或 ~/advisor-2026" autocomplete="off" required>
-          </label>
-          <label class="check">
-            <input type="checkbox" name="create" checked>目录不存在时自动新建
-          </label>
+          ${workspaceDirFields(true)}
           <div role="alert"></div>
           <div class="row">
             <button type="submit" class="primary">${icon('folder')}打开工作区</button>
@@ -175,28 +181,50 @@ async function switchToWorkspace(path, create = false) {
   notice('已切换至「' + (snapshot.workspace?.name || path) + '」')
 }
 
-actions.workspaceModal = () => {
+async function submitWorkspaceForm(form) {
+  const path = form.elements.path.value.trim()
+  const create = form.elements.create.checked
+  await switchToWorkspace(path, create)
+}
+
+function applyWorkspaceUpdate(workspace) {
+  if (workspace) state.workspace = workspace
+  const hash = location.hash.slice(1)
+  const route = Object.hasOwn(pages, hash) ? hash : 'home'
+  renderMenu(route)
+  if (state.workspace && !state.workspace.ready) show(main, onboarding())
+}
+
+function renderWorkspaceModal() {
   const ws = state.workspace || {ready: false, path: null, recent: []}
   modal('切换工作区', html`
     <article class="stack">
-      <div class="split"><h3>最近工作区</h3><small class="muted">移除仅清理列表，不删除磁盘文件</small></div>
+      <div class="split">
+        <h3>最近工作区</h3>
+        <div class="row">
+          <small class="muted">移除仅清理列表，不删除磁盘文件</small>
+          ${button('刷新列表', 'refreshWorkspaces', '', 'plain', 'refresh')}
+        </div>
+      </div>
       ${workspaceList(ws.recent || [], ws.ready ? ws.path : null)}
     </article>
     <article class="stack">
       <h3>打开或新建其他目录</h3>
-      <div class="fields">
-        <label class="wide">本机文件夹路径
-          <input type="text" name="path" placeholder="例如：D:\\Applications\\2026暑研 或 ~/advisor-2026" autocomplete="off" required>
-        </label>
-        <label class="check wide">
-          <input type="checkbox" name="create">目录不存在时自动新建
-        </label>
-      </div>
-    </article>`, async form => {
-      const path = form.elements.path.value.trim()
-      const create = form.elements.create.checked
-      await switchToWorkspace(path, create)
-    }, '打开目录')
+      ${workspaceDirFields(false)}
+    </article>`, submitWorkspaceForm, '打开目录')
+}
+
+actions.workspaceModal = async () => {
+  const result = await api('workspace.refresh', {})
+  applyWorkspaceUpdate(result.workspace)
+  renderWorkspaceModal()
+}
+
+actions.refreshWorkspaces = async () => {
+  const result = await api('workspace.refresh', {})
+  applyWorkspaceUpdate(result.workspace)
+  if (dialog.open) renderWorkspaceModal()
+  notice('已刷新工作区列表')
 }
 
 actions.switchWorkspace = async path => {
@@ -205,12 +233,8 @@ actions.switchWorkspace = async path => {
 
 actions.removeWorkspace = async path => {
   const result = await api('workspace.remove', {path})
-  if (result.workspace) state.workspace = result.workspace
-  const hash = location.hash.slice(1)
-  const route = Object.hasOwn(pages, hash) ? hash : 'home'
-  renderMenu(route)
-  if (state.workspace && !state.workspace.ready) show(main, onboarding())
-  if (dialog.open) actions.workspaceModal()
+  applyWorkspaceUpdate(result.workspace)
+  if (dialog.open) renderWorkspaceModal()
   notice('已从最近列表移除（未删除磁盘文件）')
 }
 
@@ -222,9 +246,7 @@ document.addEventListener('submit', async e => {
   if (alertBox) alertBox.textContent = ''
   try {
     form.inert = true
-    const path = form.elements.path.value.trim()
-    const create = form.elements.create.checked
-    await switchToWorkspace(path, create)
+    await submitWorkspaceForm(form)
   } catch (err) {
     if (alertBox) alertBox.textContent = err.message
     else notice(err.message, true)
