@@ -19,11 +19,7 @@
 
 > *以下展示均使用虚构示例档案与脱敏数据。*
 
-<!-- 如需在 GitHub 上直接播放带柔和钢琴 BGM、机械键盘麻将音与回车音效的 1080p 有声版，可将 ./assets/hero-demo-hd.mp4 拖入 GitHub 编辑器，把生成的 https://github.com/user-attachments/assets/... 链接单独占一行替换下方动图即可 -->
-<p align="center">
-  <img src="./assets/hero-demo.webp" alt="寻师手册全流程演示" width="100%">
-</p>
-
+https://github.com/user-attachments/assets/226469cc-9057-42b0-8c56-72d98d506ae7
 
 ### 01 · 先花十分钟体验，再决定尝试什么研究方向
 
@@ -38,7 +34,7 @@
 
 </td>
 <td width="62%" rowspan="2" align="center" valign="middle">
-  <img src="./assets/scene-01-explore.png" alt="十分钟交互式科研体验" width="100%">
+  <img src="https://github.com/user-attachments/assets/03dacb29-b95d-4d4d-b88a-49241d23ae7d" alt="十分钟交互式科研体验" width="100%">
 </td>
 </tr>
 <tr>
@@ -63,7 +59,7 @@
 
 </td>
 <td width="62%" rowspan="2" align="center" valign="middle">
-  <img src="./assets/scene-02-faculty.png" alt="全量摸排官网导师名单" width="100%">
+  <img src="https://github.com/user-attachments/assets/df5be95a-a057-461b-ac10-99ab6fd145d6" alt="全量摸排官网导师名单" width="100%">
 </td>
 </tr>
 <tr>
@@ -88,7 +84,7 @@
 
 </td>
 <td width="62%" rowspan="2" align="center" valign="middle">
-  <img src="./assets/scene-03-mail.png" alt="套磁信批量生成与逐封审核" width="100%">
+  <img src="https://github.com/user-attachments/assets/53e291e7-44bf-433f-aba0-ec87fe410da6" alt="套磁信批量生成与逐封审核" width="100%">
 </td>
 </tr>
 <tr>
@@ -113,7 +109,7 @@
 
 </td>
 <td width="62%" rowspan="2" align="center" valign="middle">
-  <img src="./assets/scene-04-compare.png" alt="多维课题组对比表" width="100%">
+  <img src="https://github.com/user-attachments/assets/80478321-31b1-4c11-ba05-79128a3954e7" alt="多维课题组对比表" width="100%">
 </td>
 </tr>
 <tr>
@@ -133,19 +129,19 @@
 **科研方向体验前半程 · 真实工程问题引入**
 
 <p align="center">
-  <img src="./assets/extra-explorer-intro.png" alt="真实工程问题引入与公式拆解" width="88%">
+  <img src="https://github.com/user-attachments/assets/b836cdfe-428c-4dc5-91ee-5ab67a037ab3"  alt="真实工程问题引入与公式拆解" width="88%">
 </p>
 
 **本地面板首页 · 全局进度一览**
 
 <p align="center">
-  <img src="./assets/extra-home.png" alt="本地可视化面板工作概览" width="88%">
+  <img src="https://github.com/user-attachments/assets/78409a2d-1856-470e-bc99-5004a90411cd" alt="本地可视化面板工作概览" width="88%">
 </p>
 
 **个人档案与经历保护 · 写入申请材料的内容必须你亲自确认**
 
 <p align="center">
-  <img src="./assets/extra-profile.png" alt="个人档案与待确认经历保护" width="88%">
+  <img src="https://github.com/user-attachments/assets/71d1c52d-fc32-49a6-9e92-d610007e50e8" alt="个人档案与待确认经历保护" width="88%">
 </p>
 
 </details>
