@@ -27,11 +27,11 @@ https://github.com/user-attachments/assets/375e5bde-0120-4c70-95ee-b6dd0d4793b3
 <tr>
 <td width="38%" valign="top">
 
-> **“我对光计算这个方向有点兴趣，带我十分钟体验一下真实工作。”**
+> “我对光计算这个方向有点兴趣，带我十分钟体验一下真实工作。”
 
-<br>
+<br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br>
 
-<small>直接在对话里搭建基于公开数据的微型仿真实验，用十分钟体验真实科研流程。先确认自己能不能接受这个方向的工作模式，再决定要不要选这个方向。</small>
+<sub>直接在对话里搭建基于公开数据的微型仿真实验，用十分钟体验真实科研流程。先确认自己能不能接受这个方向的工作模式，再决定要不要选这个方向。</sub>
 
 </td>
 <td width="62%" align="center" valign="middle">
@@ -46,11 +46,11 @@ https://github.com/user-attachments/assets/375e5bde-0120-4c70-95ee-b6dd0d4793b3
 <tr>
 <td width="38%" valign="top">
 
-> **“帮我摸排京华大学自动化系做类脑计算和光计算方向的老师。”**
+> “帮我摸排京华大学自动化系做类脑计算和光计算方向的老师。”
 
-<br>
+<br><br><br><br><br><br><br>
 
-<small>按目标学校/院系与方向，全量核查所有老师，找到所有匹配你的目标方向的老师，给你提供更多选择。自动展示详细信息，方便你自己查看与日后联系。</small>
+<sub>按目标学校/院系与方向，全量核查所有老师，找到所有匹配你的目标方向的老师，给你提供更多选择。自动展示详细信息，方便你自己查看与日后联系。</sub>
 
 </td>
 <td width="62%" align="center" valign="middle">
@@ -65,11 +65,11 @@ https://github.com/user-attachments/assets/375e5bde-0120-4c70-95ee-b6dd0d4793b3
 <tr>
 <td width="38%" valign="top">
 
-> **“按刚定稿的模板，给收藏的三位老师生成套磁草稿。”**
+> “按刚定稿的模板，给收藏的三位老师生成套磁草稿。”
 
-<br>
+<br><br><br><br><br><br><br><br><br>
 
-<small>先定稿模板，再适配不同老师。所有邮件在仔细审核、未经你逐封确认前，绝不发送。可配置MCP自动发信，节省体力工作。</small>
+<sub>先定稿模板，再适配不同老师。所有邮件在仔细审核、未经你逐封确认前，绝不发送。可配置MCP自动发信，节省体力工作。</sub>
 
 </td>
 <td width="62%" align="center" valign="middle">
@@ -84,11 +84,11 @@ https://github.com/user-attachments/assets/375e5bde-0120-4c70-95ee-b6dd0d4793b3
 <tr>
 <td width="38%" valign="top">
 
-> **“按我的十项偏好，把刚聊完的三个课题组拉张对比表。”**
+> “按我的十项偏好，把刚聊完的三个课题组拉张对比表。”
 
-<br>
+<br><br><br><br><br><br><br><br><br><br>
 
-<small>将不同来源的各种信息，按你的个人偏好并列对照，自动标记冲突（如 <code>说法不一，待核实</code> 项），避免进组后才发现与预期不符。</small>
+<sub>将不同来源的各种信息，按你的个人偏好并列对照，自动标记冲突（如 <code>说法不一，待核实</code> 项），避免进组后才发现与预期不符。</sub>
 
 </td>
 <td width="62%" align="center" valign="middle">
