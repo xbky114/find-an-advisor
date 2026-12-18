@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 SOURCE = Path(__file__).resolve().parent
-FILES = ("SKILL.md", "README.md", "advisor.cmd", "run.py", "install.py", "requirements.txt")
+FILES = ("SKILL.md", "README.md", "advisor.cmd", "run.py", "install.py", "requirements.txt", "pyproject.toml")
 DIRECTORIES = ("advisor", "assets", "references", "www", "third_party")
 
 
@@ -43,13 +43,14 @@ def main():
             if name == "assets" and not (SOURCE / name).exists():
                 continue
             shutil.copytree(SOURCE / name, dest / name, ignore=shutil.ignore_patterns(
-                "__pycache__", "*.pyc", ".installed", ".installation.json"))
+                "__pycache__", "*.pyc", ".installed", ".installation.json", ".python"))
     command = [sys.executable, "-B", "-X", "utf8", "-m", "advisor.upstreams", "install"]
     if global_root is not None:
         command.extend(["--global-root", str(global_root)])
     if args.scope:
         command.extend(["--scope", args.scope])
     subprocess.run(command, cwd=dest, check=True)
+    (dest / ".python").write_text(f"{Path(sys.executable).resolve()}\n", encoding="utf-8")
     print(f"寻师手册已安装到 {dest}")
 
 
