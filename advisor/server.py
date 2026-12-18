@@ -12,6 +12,7 @@ from urllib.parse import unquote
 from .core import COLLECTIONS, connect, database_path, get_record, run
 from .panel import is_document, panel_result, update_project
 from .workspace import (
+    is_reserved_name,
     list_workspaces,
     record_workspace,
     remove_workspace,
@@ -30,10 +31,10 @@ WEB_ACTIONS = {
 }
 
 
-def _reserved(name):
-    if hasattr(os.path, "isreserved"):
-        return os.path.isreserved(name)
-    return Path(name).is_reserved()
+def workspace_banner(workspace_db: Path | None) -> str:
+    if workspace_db is not None:
+        return f"工作区：{workspace_db.parent}"
+    return "未选择工作区，请在面板中选择"
 
 
 def _workspace_info(active_db: Path | None) -> dict:
@@ -64,6 +65,49 @@ class Panel(BaseHTTPRequestHandler):
     def _active_workspace(self) -> Path | None:
         with self.server.workspace_lock:
             return self.server.workspace_db
+
+    def _resolve_live_workspace(self) -> Path | None:
+        active_db = self._active_workspace()
+        if active_db is not None and not os.environ.get("FAA_DB") and not active_db.parent.exists():
+            with self.server.workspace_lock:
+                if self.server.workspace_db == active_db:
+                    self.server.workspace_db = None
+            return None
+        return active_db
+
+    def _handle_workspace(self, action: str, data: dict) -> dict:
+        if action == "workspace.switch":
+            create = data.get("create", False)
+            if not isinstance(create, bool):
+                raise ValueError("create 须为布尔值")
+            target = validate_workspace_dir(data.get("path"), create=create, require_absolute=True)
+            if create:
+                try:
+                    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+                except OSError as exc:
+                    raise ValueError(f"无法创建工作区目录：{exc}") from exc
+            new_db = target / "advisor.sqlite3"
+            with use_workspace(new_db):
+                result = panel_result("state", run("state", {}))
+            recent = list_workspaces()
+            if not recent or os.path.normcase(recent[0]["path"]) != os.path.normcase(str(target)):
+                try:
+                    record_workspace(target, explicit=True)
+                except OSError:
+                    pass
+            with self.server.workspace_lock:
+                self.server.workspace_db = new_db
+            result["workspace"] = _workspace_info(new_db)
+            return result
+        if action == "workspace.remove":
+            raw_path = data.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                raise ValueError("请指定要移除的工作区路径")
+            remove_workspace(raw_path)
+            return {"workspace": _workspace_info(self._resolve_live_workspace())}
+        if action == "workspace.refresh":
+            return {"workspace": _workspace_info(self._resolve_live_workspace())}
+        raise ValueError("未知的工作区操作")
 
     def _local(self):
         host = self.headers.get("Host")
@@ -100,7 +144,7 @@ class Panel(BaseHTTPRequestHandler):
             return self._response(403, {"error": "仅接受同源请求"})
         path = unquote(self.path.partition("?")[0])
         if path == "/api/state":
-            active_db = self._active_workspace()
+            active_db = self._resolve_live_workspace()
             if active_db is None:
                 return self._response(200, _empty_state())
             try:
@@ -115,7 +159,7 @@ class Panel(BaseHTTPRequestHandler):
         name = "index.html" if path == "/" else path.removeprefix("/")
         # Reject absolute paths, device names and parent traversal before filesystem access.
         parts = name.split("/")
-        if any(not p or p.startswith(".") or _reserved(p) for p in parts) or any(
+        if any(not p or p.startswith(".") or is_reserved_name(p) for p in parts) or any(
             ch in name for ch in ("\\", ":", "\x00")
         ):
             return self._response(404, {"error": "找不到页面"})
@@ -182,33 +226,8 @@ class Panel(BaseHTTPRequestHandler):
             action, data = payload.get("action"), payload.get("data", {})
             if not isinstance(action, str) or not isinstance(data, dict):
                 raise ValueError("action 须为字符串，data 须为对象")
-            if action == "workspace.switch":
-                create = data.get("create", False)
-                if not isinstance(create, bool):
-                    raise ValueError("create 须为布尔值")
-                target = validate_workspace_dir(data.get("path"), create=create)
-                if create:
-                    try:
-                        target.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    except OSError as exc:
-                        raise ValueError(f"无法创建工作区目录：{exc}") from exc
-                new_db = target / "advisor.sqlite3"
-                with use_workspace(new_db):
-                    result = panel_result("state", run("state", {}))
-                try:
-                    record_workspace(target, explicit=True)
-                except OSError:
-                    pass
-                with self.server.workspace_lock:
-                    self.server.workspace_db = new_db
-                result["workspace"] = _workspace_info(new_db)
-                return self._response(200, result)
-            if action == "workspace.remove":
-                raw_path = data.get("path")
-                if not isinstance(raw_path, str) or not raw_path.strip():
-                    raise ValueError("请指定要移除的工作区路径")
-                remove_workspace(raw_path)
-                return self._response(200, {"workspace": _workspace_info(self._active_workspace())})
+            if action in {"workspace.switch", "workspace.remove", "workspace.refresh"}:
+                return self._response(200, self._handle_workspace(action, data))
             if action == "project.update" or action in WEB_ACTIONS or action.startswith("mail."):
                 active_db = self._active_workspace()
                 if active_db is None:
@@ -249,6 +268,5 @@ def make_server(port=8765, *, web_root=WWW, workspace=_UNSET):
 
 def serve(port=8765, *, workspace=_UNSET):
     with make_server(port, workspace=workspace) as server:
-        ws_text = f"工作区：{server.workspace_db.parent}" if server.workspace_db is not None else "未选择工作区，请在面板中选择"
-        print(f"http://127.0.0.1:{server.server_port}/   {ws_text}   按 Ctrl+C 停止", flush=True)
+        print(f"http://127.0.0.1:{server.server_port}/   {workspace_banner(server.workspace_db)}   按 Ctrl+C 停止", flush=True)
         server.serve_forever()

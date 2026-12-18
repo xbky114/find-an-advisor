@@ -31,6 +31,5 @@ advisor = "advisor.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["advisor*"]
-
-[tool.setuptools]
-include-package-data = true
+# Static assets (www/, references/, third_party/) live at the skill root;
+# install in editable mode (`uv tool install -e .` or `pip install -e .`) so they stay in place.

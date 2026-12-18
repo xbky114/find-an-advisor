@@ -18,7 +18,7 @@ def _prepare_explicit_dir(directory):
 
 
 def open_panel(port=0, *, directory=None):
-    from .server import make_server
+    from .server import make_server, workspace_banner
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -26,8 +26,7 @@ def open_panel(port=0, *, directory=None):
     resolved = resolve_panel_workspace(target)
     with make_server(port, workspace=resolved) as server:
         url = f"http://127.0.0.1:{server.server_port}/"
-        ws_text = f"工作区：{server.workspace_db.parent}" if server.workspace_db is not None else "未选择工作区，请在面板中选择"
-        print(f"{url}   {ws_text}   保持窗口打开，按 Ctrl+C 停止。", flush=True)
+        print(f"{url}   {workspace_banner(server.workspace_db)}   保持窗口打开，按 Ctrl+C 停止。", flush=True)
         if sys.stdout.isatty():
             import webbrowser
             webbrowser.open(url)

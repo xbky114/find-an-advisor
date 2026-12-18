@@ -1,4 +1,4 @@
-import {actions, api, badge, button, edit, empty, facts, fields, heading, html, label, modal, split, state, today, write} from './ui.js'
+import {actions, api, badge, button, edit, empty, facts, fields, heading, html, label, modal, onReset, split, state, today, write} from './ui.js'
 import {preference} from './profile.js'
 
 const stages = {contacted:'已联系',following:'跟进中',scheduled:'已约面试',interviewed:'已面试',closed:'已结束'}
@@ -82,6 +82,7 @@ actions.items = async id => {
 }
 const dimensions = () => [...new Set([...state.preferences.filter(p => p.confirmed),...state.notes].map(x => x.dimension))]
 let selected = []
+onReset(() => { selected = [] })
 actions.setup = () => {
   const current = state.profile.compare_dimensions?.length ? state.profile.compare_dimensions : dimensions()
   modal('设置对比',html`<p>选择要放在一起看的课题组。留空默认显示全部。</p>

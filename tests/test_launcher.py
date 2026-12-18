@@ -299,7 +299,7 @@ class InstallInterpreterBinding(unittest.TestCase):
             raw = dot_python.read_bytes()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), ".python must not have a UTF-8 BOM")
             lines = raw.decode("utf-8").splitlines()
-            self.assertEqual(lines, [str(Path(sys.executable).resolve())])
+            self.assertEqual(lines, [str(Path(os.path.abspath(sys.executable)))])
             self.assertTrue((dest / "pyproject.toml").is_file())
 
             # Plant stale .python files in source copy and install to a second destination:
@@ -320,9 +320,55 @@ class InstallInterpreterBinding(unittest.TestCase):
             dest2 = second_skills / "find-an-advisor"
             self.assertEqual(
                 (dest2 / ".python").read_text(encoding="utf-8").splitlines(),
-                [str(Path(sys.executable).resolve())],
+                [str(Path(os.path.abspath(sys.executable)))],
             )
             self.assertFalse((dest2 / "advisor" / ".python").exists())
+
+    def test_install_preserves_symlinked_venv_executable_without_resolving(self):
+        import install as install_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            dest = root / "skill_dest"
+            dest.mkdir()
+            venv_scripts = root / "my_venv" / "Scripts"
+            venv_scripts.mkdir(parents=True)
+            fake_venv_py = venv_scripts / "python.exe"
+            fake_venv_py.write_bytes(b"")
+            fake_venv_advisor = venv_scripts / "advisor.exe"
+            fake_venv_advisor.write_bytes(b"")
+            base_py = root / "base_python" / "python.exe"
+            base_py.parent.mkdir(parents=True)
+            base_py.write_bytes(b"")
+
+            real_resolve = Path.resolve
+
+            def fake_resolve(path_self, *args, **kwargs):
+                if os.path.normcase(os.path.abspath(path_self)) == os.path.normcase(str(fake_venv_py)):
+                    return base_py
+                return real_resolve(path_self, *args, **kwargs)
+
+            with (
+                patch.object(sys, "executable", str(fake_venv_py)),
+                patch.object(shutil, "which", return_value=None),
+                patch.object(Path, "resolve", fake_resolve),
+            ):
+                target = install_mod.resolve_shortcut_target(dest)
+                self.assertEqual(os.path.normcase(str(target)), os.path.normcase(str(fake_venv_advisor)))
+
+                with (
+                    patch.object(install_mod, "resolve_target", return_value=(None, dest)),
+                    patch.object(install_mod, "SOURCE", dest),
+                    patch.object(subprocess, "run"),
+                    patch.object(sys, "argv", ["install.py", "--no-shortcut"]),
+                    patch("sys.stdout"),
+                ):
+                    install_mod.main()
+
+            self.assertEqual(
+                (dest / ".python").read_text(encoding="utf-8").splitlines(),
+                [str(fake_venv_py)],
+            )
 
 
 @unittest.skipUnless(sys.platform == "win32", "Desktop .lnk shortcut is Windows-only")
@@ -577,6 +623,55 @@ class WindowsBatchLauncher(unittest.TestCase):
             data = json.loads(proc.stdout)
             self.assertIn("profile", data)
             self.assertTrue((ws / "advisor.sqlite3").is_file())
+
+    def test_advisor_cmd_reads_utf8_chinese_dot_python_and_restores_code_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            skill_dir = root / "skill_zh"
+            skill_dir.mkdir()
+            cmd_path = skill_dir / "advisor.cmd"
+            shutil.copy2(REPO_ROOT / "advisor.cmd", cmd_path)
+            (skill_dir / "run.py").write_text(
+                "import json, pathlib, sys\n"
+                "print(json.dumps({'executable': str(pathlib.Path(sys.executable).resolve()), 'argv': sys.argv[1:]}))\n",
+                encoding="utf-8",
+            )
+
+            chinese_py = self._stamp_python(root / "中文目录" / "python.exe")
+            (skill_dir / ".python").write_text(f"{chinese_py}\n", encoding="utf-8")
+
+            base_env = {
+                k: v for k, v in os.environ.items()
+                if k.upper() not in {"FAA_PYTHON", "VIRTUAL_ENV", "CONDA_PREFIX"}
+            }
+            # Simulate CP936 console before invoking advisor.cmd, then inspect chcp afterwards.
+            wrapper = root / "check_cp936.cmd"
+            wrapper.write_text(
+                "@echo off\r\n"
+                "chcp 936 >nul\r\n"
+                f'call "{cmd_path}" context\r\n'
+                "set RC=%errorlevel%\r\n"
+                "echo ---CHCP---\r\n"
+                "chcp\r\n"
+                "exit /b %RC%\r\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                ["cmd.exe", "/d", "/c", str(wrapper)],
+                cwd=root,
+                env=base_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            before, sep, after = proc.stdout.partition("---CHCP---")
+            self.assertTrue(sep, msg=proc.stdout)
+            payload = json.loads(before.strip())
+            self.assertEqual(Path(payload["executable"]).resolve(), chinese_py)
+            self.assertIn("936", after)
 
 
 if __name__ == "__main__":
